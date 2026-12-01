@@ -27,6 +27,25 @@ stale_after_seconds = 120    # warn when the monitor heartbeat is older than thi
 timezone = "Asia/Bangkok"
 decisions_limit = 500
 
+[news]
+# Economic calendar: MT5 (primary, via mql5/EA_CalendarExport.mq5) with ForexFactory as fallback.
+enabled = true
+mt5_calendar_path = ""                  # empty = %APPDATA%\MetaQuotes\Terminal\Common\Files\ea_calendar.json
+mt5_stale_after_minutes = 10            # older MT5 file -> use ForexFactory
+forexfactory_url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+forexfactory_enabled = true
+ff_refresh_minutes = 60                 # do not fetch the FF feed more often than this
+calendar_unavailable_policy = "block"   # block | allow : no calendar at all -> block new trades?
+blackout_impacts = ["high"]             # impact levels that create a no-new-trade window
+blackout_before_min = 30
+blackout_after_min = 30
+pre_news_action_min = 10                # handle open EA positions this many minutes before news
+pre_news_losing_action = "close"        # close | keep : positions not yet in profit
+untimed_event_policy = "inform"         # inform | block_day : high events without an exact time
+context_impacts = ["high", "medium"]    # levels shown to the AI
+context_ahead_hours = 4
+context_released_hours = 2
+
 [risk]
 risk_per_trade_pct = 1.0
 max_portfolio_heat_pct = 3.0
