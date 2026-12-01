@@ -1,6 +1,6 @@
 # ออกแบบ: ตัวกรองข่าวเศรษฐกิจ (Economic Calendar) สำหรับ EA บน MT5
 
-สถานะ: ร่าง รอผู้ใช้อนุมัติ · 2026-12-01
+สถานะ: รอผู้ใช้อนุมัติ · 2026-12-01
 
 ## 1. เจตนาและเหตุผล
 
@@ -133,7 +133,9 @@ class CalendarEvent:
 
 - `PortfolioContext` รับฟิลด์ใหม่ `news_blackouts: Mapping[str, BlackoutInfo]` (key = ชื่อสกุลเงินหรือ leg) และ `calendar_status`
 - ช่วงห้ามของข่าว High แต่ละข่าว**ที่มีเวลาแน่นอน** = [t − `blackout_before_min`, t + `blackout_after_min`] (ค่าเริ่มต้น 30/30)
-- ข่าวที่ไม่มีเวลาแน่นอน (`time_known = False`): ทำตาม config `untimed_event_policy` (ดู §7 รอผู้ใช้ตอบ)
+- ข่าวที่ไม่มีเวลาแน่นอน (`time_known = False`): ทำตาม config `untimed_event_policy`
+  - `inform` (**ค่าเริ่มต้น ผู้ใช้เลือก**): ไม่สร้างช่วงห้าม และ NewsGuard ไม่แตะไม้ แต่แสดงใน AI context ("today, time unknown: JPY High BoJ Policy Rate") และในแดชบอร์ด
+  - `block_day`: ห้ามเปิดไม้ใหม่ของสกุลเงินนั้นตลอดวัน (UTC) ของข่าว
 - ระดับข่าวที่ทำให้เกิดช่วงห้ามตั้งได้ใน `blackout_impacts` (ค่าเริ่มต้น `["high"]`)
 - ไม้ใหม่บน symbol S ถูกปฏิเสธ ถ้า leg ใดของ S (จาก `exposure_legs`) อยู่ในช่วงห้าม
   - ข้อความระบุชื่อข่าวและเวลาที่ปลดล็อก เช่น `NEWS_BLACKOUT: USD Nonfarm Payrolls 19:30 · เปิดได้หลัง 20:00`
@@ -194,6 +196,7 @@ blackout_before_min = 30
 blackout_after_min = 30
 pre_news_action_min = 5
 pre_news_losing_action = "close"        # close | keep
+untimed_event_policy = "inform"         # inform | block_day
 context_impacts = ["high", "medium"]
 context_ahead_hours = 4
 context_released_hours = 2
@@ -229,9 +232,9 @@ context_released_hours = 2
 - หน้าตาแท็บข่าว ให้ใช้รูปแบบเดียวกับแท็บอื่นที่มีอยู่
 - โค้ด MQL5: วิธี map `CalendarCountryById` → currency และการจัดการ value ที่ยังไม่มีค่าจริง
 
-## 7. คำถามที่รอผู้ใช้ตอบ
+## 7. คำตอบจากผู้ใช้หลังการตรวจ
 
-1. **ข่าว High ที่ไม่มีเวลาแน่นอน** (เช่น การตัดสินดอกเบี้ย BoJ บางครั้ง, การประชุม OPEC, บางสุนทรพจน์) จะทำอย่างไร → `untimed_event_policy`
+1. **ข่าว High ที่ไม่มีเวลาแน่นอน** → ไม่ห้ามเทรด แต่แจ้ง AI และแดชบอร์ด (`untimed_event_policy = "inform"`) และมีตัวเลือก `block_day` ใน config
 
 ## 8. การตัดสินใจของผู้เขียนและผู้สร้าง (ตรวจได้)
 
