@@ -33,6 +33,11 @@ def run_monitor(service, interval: float, iterations: int | None = None) -> None
     while iterations is None or count < iterations:
         started = time.monotonic()
         try:
+            run_guard = getattr(service, "run_news_guard", None)
+            if run_guard is not None:
+                for act in run_guard():
+                    print(f"{time.strftime('%H:%M:%S')} news guard: {act.action} #{act.ticket} {act.symbol} "
+                          f"-> {act.status} ({act.message})", flush=True)
             snap = service.publish_status()
             acct = snap["account"]
             print(f"{time.strftime('%H:%M:%S')} equity {acct['equity']:.2f} heat {snap['portfolio']['heat_pct']}%", flush=True)

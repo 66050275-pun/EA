@@ -28,6 +28,7 @@ from ea.risk.engine import (
 from ea.risk.exposure import exposure_legs, net_exposure
 from ea.journal import Journal
 from ea.news.calendar import CalendarService
+from ea.news.guard import GuardAction, NewsGuard
 from ea.news.models import Blackout, CalendarSnapshot
 
 
@@ -92,6 +93,24 @@ class TradingService:
             return []
         blocked = set(self.active_blackouts())
         return [s for s in self.trading.watchlist if not {leg for leg, _ in self.symbol_legs(s)} & blocked]
+
+    def run_news_guard(self) -> list[GuardAction]:
+        """Handle open EA positions shortly before high-impact news (called by the monitor loop)."""
+        if self.calendar is None:
+            return []
+        now = self.clock()
+        due = self.calendar.due_for_guard(self.calendar_snapshot(), now)
+        if not due:
+            return []
+        guard = NewsGuard(
+            self.gw,
+            self.journal,
+            self.news,
+            magic=getattr(self.gw, "magic", None),
+            dry_run=self.trading.dry_run,
+            legs_fn=self.symbol_legs,
+        )
+        return guard.run(due, now)
 
     def _calendar_events_window(self, snap: CalendarSnapshot) -> list[dict[str, Any]]:
         now = self.clock()
