@@ -13,6 +13,7 @@ from enum import Enum
 from typing import Any
 
 from ea.models import AccountInfo, OpenRisk, Position, Side, SymbolSpec, Tick, TradeSignal
+from ea.news.models import Blackout
 from ea.risk.exposure import exposure_legs, net_exposure
 from ea.risk.sizing import round_to_tick, size_position
 
@@ -103,6 +104,9 @@ class PortfolioContext:
     kill_switch: bool = False
     # pairwise return correlation, keyed (a, b) in either order
     correlations: Mapping[tuple[str, str], float] = field(default_factory=dict)
+    # active news blackouts keyed by currency / leg name (computed by the calendar service)
+    news_blackouts: Mapping[str, Blackout] = field(default_factory=dict)
+    calendar_unavailable: bool = False
 
 
 def position_open_risk(position: Position, loss_fn: LossFn, legs: tuple[tuple[str, int], ...] = ()) -> OpenRisk:
@@ -152,6 +156,21 @@ class RiskEngine:
         side = signal.action.to_side()
         if side is None:
             return Decision(Status.HOLD, signal.symbol)
+
+        # ---- news: no new risk around high-impact releases ----
+        if portfolio.calendar_unavailable:
+            return reject(Rejection("CALENDAR_UNAVAILABLE", "economic calendar unavailable; new trades blocked"))
+        legs = exposure_legs(spec.name, spec.currency_base, spec.currency_profit, cfg.exposure_overrides)
+        for leg, _ in legs:
+            b = portfolio.news_blackouts.get(leg)
+            if b is not None:
+                when = f"{b.event_time_utc:%H:%M} UTC" if b.event_time_utc else "(time unknown)"
+                return reject(
+                    Rejection(
+                        "NEWS_BLACKOUT",
+                        f"{b.currency} {b.event_title} {when} · new trades allowed after {b.until_utc:%H:%M} UTC",
+                    )
+                )
 
         naked = [r.ticket for r in portfolio.open_risks if r.risk_amount is None]
         if naked:
@@ -251,7 +270,7 @@ class RiskEngine:
                 Rejection("PORTFOLIO_HEAT", f"heat would be {heat_after:.2f}% (max {cfg.max_portfolio_heat_pct}%)")
             )
 
-        new_legs = exposure_legs(spec.name, spec.currency_base, spec.currency_profit, cfg.exposure_overrides)
+        new_legs = legs
         before = net_exposure((r.legs, r.side, open_pct[r.ticket]) for r in portfolio.open_risks)
         after = net_exposure(
             [(r.legs, r.side, open_pct[r.ticket]) for r in portfolio.open_risks] + [(new_legs, side, new_risk_pct)]

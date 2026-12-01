@@ -173,3 +173,47 @@ def test_uses_min_of_balance_and_equity_for_risk():
     acct = replace(ACCOUNT, equity=8_000.0)
     d = engine().evaluate(buy_eurusd(), market("EURUSD"), PortfolioContext(account=acct))
     assert d.volume == 0.4  # 1% of 8,000 = 80 / 200 per lot
+
+
+# ---------------------------------------------------------------- news (economic calendar)
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from ea.news.models import Blackout  # noqa: E402
+
+T_NEWS = datetime(2026, 12, 4, 13, 30, tzinfo=timezone.utc)
+USD_BLACKOUT = {"USD": Blackout("USD", T_NEWS + timedelta(minutes=30), "Nonfarm Payrolls", T_NEWS)}
+
+
+def test_news_blackout_rejects_symbols_with_affected_leg():
+    d = engine().evaluate(buy_eurusd(), market("EURUSD"), portfolio(news_blackouts=USD_BLACKOUT))
+    assert d.has("NEWS_BLACKOUT")
+    assert "USD Nonfarm Payrolls 13:30 UTC · new trades allowed after 14:00 UTC" in d.rejections[0].message
+    gold = TradeSignal("XAUUSD", Action.BUY, 2400.0, 2390.0, 2420.0, 7)
+    assert engine().evaluate(gold, market("XAUUSD"), portfolio(news_blackouts=USD_BLACKOUT)).has("NEWS_BLACKOUT")
+
+
+def test_us30_blocked_through_exposure_override():
+    sig = TradeSignal("US30", Action.BUY, 44002.0, 43900.0, 44300.0, 7)
+    plain = engine().evaluate(sig, market("US30"), portfolio(news_blackouts=USD_BLACKOUT))
+    assert not plain.has("NEWS_BLACKOUT")  # base == quote == USD -> asset leg "US30" only
+    eng = engine(exposure_overrides={"US30": [["US30", 1], ["USD", -1]]})
+    assert eng.evaluate(sig, market("US30"), portfolio(news_blackouts=USD_BLACKOUT)).has("NEWS_BLACKOUT")
+
+
+def test_jpy_blackout_does_not_block_eurusd():
+    jpy = {"JPY": Blackout("JPY", T_NEWS, "BoJ Policy Rate", None)}
+    assert engine().evaluate(buy_eurusd(), market("EURUSD"), portfolio(news_blackouts=jpy)).approved
+
+
+def test_untimed_blackout_message():
+    eur = {"EUR": Blackout("EUR", T_NEWS, "ECB Summit", None)}
+    d = engine().evaluate(buy_eurusd(), market("EURUSD"), portfolio(news_blackouts=eur))
+    assert "EUR ECB Summit (time unknown) · new trades allowed after 13:30 UTC" in d.rejections[0].message
+
+
+def test_calendar_unavailable_rejects_new_trades_but_hold_is_still_hold():
+    d = engine().evaluate(buy_eurusd(), market("EURUSD"), portfolio(calendar_unavailable=True))
+    assert d.has("CALENDAR_UNAVAILABLE")
+    assert d.rejections[0].message == "economic calendar unavailable; new trades blocked"
+    hold = TradeSignal("EURUSD", Action.HOLD, confidence=3)
+    assert engine().evaluate(hold, market("EURUSD"), portfolio(calendar_unavailable=True)).status is Status.HOLD
