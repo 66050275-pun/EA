@@ -20,6 +20,7 @@ Hard rules:
 - Never state a position size, lot or money amount. Sizing is done by the risk engine.
 - Use only prices present in or derivable from the data. Do not invent levels.
 - A risk engine will reject trades that break portfolio limits; do not try to work around it.
+- Never propose BUY/SELL for a symbol whose currency is listed under "blackout now".
 """
 
 # For a direct LLM API call (hourly worker): answer with JSON only.

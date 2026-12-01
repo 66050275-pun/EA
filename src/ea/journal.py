@@ -54,6 +54,14 @@ class Journal:
         with self._db:
             self._db.execute("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)", (key, value))
 
+    # ---- small JSON values (calendar cache for the dashboard, news-guard state) ----
+    def get_json(self, key: str) -> Any | None:
+        raw = self._get(key)
+        return json.loads(raw) if raw is not None else None
+
+    def set_json(self, key: str, value: Any) -> None:
+        self._set(key, json.dumps(value, default=str))
+
     # ---- kill switch (persisted, survives restarts) ----
     def kill_switch(self) -> dict[str, Any] | None:
         raw = self._get("kill_switch")

@@ -6,10 +6,11 @@ paths go through exactly the same guardrails.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from ea.config import TradingConfig
+from ea.config import NewsConfig, TradingConfig
 from ea.gateway.base import BrokerGateway
 from ea.llm.condense import atr, condense
 from ea.models import OpenRisk, OrderRequest, SymbolSpec, TradeSignal
@@ -26,6 +27,21 @@ from ea.risk.engine import (
 )
 from ea.risk.exposure import exposure_legs, net_exposure
 from ea.journal import Journal
+from ea.news.calendar import CalendarService
+from ea.news.models import Blackout, CalendarSnapshot
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _blackout_dict(b: Blackout) -> dict[str, Any]:
+    return {
+        "currency": b.currency,
+        "until_utc": b.until_utc.isoformat(),
+        "event_title": b.event_title,
+        "event_time_utc": b.event_time_utc.isoformat() if b.event_time_utc else None,
+    }
 
 
 class TradingService:
@@ -35,12 +51,75 @@ class TradingService:
         risk: RiskConfig,
         trading: TradingConfig,
         journal: Journal,
+        calendar: CalendarService | None = None,
+        news: NewsConfig | None = None,
+        clock: Callable[[], datetime] = _utcnow,
+        display_tz: str = "Asia/Bangkok",
     ):
         self.gw = gateway
         self.risk = risk
         self.trading = trading
         self.journal = journal
         self.engine = RiskEngine(risk, gateway.loss_per_lot)
+        self.calendar = calendar
+        self.news = news or (calendar.cfg if calendar else NewsConfig(enabled=False))
+        self.clock = clock
+        self.display_tz = display_tz
+
+    # ------------------------------------------------------------ economic calendar
+    def calendar_snapshot(self) -> CalendarSnapshot:
+        if self.calendar is None:
+            return CalendarSnapshot((), None, "disabled", None)
+        return self.calendar.snapshot(self.clock())
+
+    def symbol_legs(self, symbol: str) -> tuple[tuple[str, int], ...]:
+        return self._legs(self.gw.symbol_spec(symbol))
+
+    def watchlist_currencies(self) -> set[str]:
+        return {leg for symbol in self.trading.watchlist for leg, _ in self.symbol_legs(symbol)}
+
+    def active_blackouts(self) -> dict[str, Blackout]:
+        if self.calendar is None:
+            return {}
+        return self.calendar.blackouts(self.calendar_snapshot(), self.clock(), self.watchlist_currencies())
+
+    def _calendar_blocked(self) -> bool:
+        return self.calendar is not None and self.calendar.trading_blocked(self.calendar_snapshot())
+
+    def tradeable_symbols(self) -> list[str]:
+        """Watchlist symbols the AI may trade right now (lets the worker skip LLM calls)."""
+        if self._calendar_blocked():
+            return []
+        blocked = set(self.active_blackouts())
+        return [s for s in self.trading.watchlist if not {leg for leg, _ in self.symbol_legs(s)} & blocked]
+
+    def _calendar_events_window(self, snap: CalendarSnapshot) -> list[dict[str, Any]]:
+        now = self.clock()
+        wanted = self.watchlist_currencies()
+        lo, hi = now - timedelta(hours=12), now + timedelta(hours=48)
+        return [
+            e.to_dict()
+            for e in sorted(snap.events, key=lambda e: e.time_utc)
+            if e.currency in wanted and lo <= e.time_utc <= hi
+        ]
+
+    def calendar_report(self) -> dict[str, Any]:
+        """What `ea-cli calendar` prints: source health, blackouts, next 24h, symbol legs."""
+        snap = self.calendar_snapshot()
+        now = self.clock()
+        wanted = self.watchlist_currencies()
+        return {
+            "status": snap.status,
+            "source": snap.source_used,
+            "generated_utc": snap.generated_utc.isoformat() if snap.generated_utc else None,
+            "blackouts_now": [_blackout_dict(b) for b in self.active_blackouts().values()],
+            "next_24h": [
+                e.to_dict()
+                for e in sorted(snap.events, key=lambda e: e.time_utc)
+                if e.currency in wanted and now <= e.time_utc <= now + timedelta(hours=24)
+            ],
+            "legs": {s: [list(leg) for leg in self.symbol_legs(s)] for s in self.trading.watchlist},
+        }
 
     # ------------------------------------------------------------ portfolio
     def _legs(self, spec: SymbolSpec) -> tuple[tuple[str, int], ...]:
@@ -146,6 +225,22 @@ class TradingService:
             },
             "watchlist": list(self.trading.watchlist),
         }
+        snap = self.calendar_snapshot()
+        payload["calendar"] = {
+            "status": snap.status,
+            "source": snap.source_used,
+            "blackouts": [_blackout_dict(b) for b in self.active_blackouts().values()],
+        }
+        if self.calendar is not None:
+            self.journal.set_json(
+                "calendar_latest",
+                {
+                    "generated_utc": snap.generated_utc.isoformat() if snap.generated_utc else None,
+                    "status": snap.status,
+                    "source": snap.source_used,
+                    "events": self._calendar_events_window(snap),
+                },
+            )
         self.journal.write_snapshot(payload)
         return payload
 
@@ -167,6 +262,12 @@ class TradingService:
                 )
                 + f"\nlive bid {tick.bid} ask {tick.ask}"
             )
+        if self.calendar is not None:
+            out.append(
+                self.calendar.context_text(
+                    self.calendar_snapshot(), self.clock(), self.watchlist_currencies(), self.display_tz
+                )
+            )
         return "\n\n".join(out)
 
     # ------------------------------------------------------------ actions
@@ -186,6 +287,8 @@ class TradingService:
             day_start_equity=self.journal.day_start_equity(account.equity),
             kill_switch=self.journal.kill_switch() is not None,
             correlations=self._correlations([signal.symbol, *(r.symbol for r in risks)]),
+            news_blackouts=self.active_blackouts(),
+            calendar_unavailable=self._calendar_blocked(),
         )
         return self.engine.evaluate(signal, MarketContext(spec, tick, atr(bars)), portfolio)
 

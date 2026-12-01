@@ -7,6 +7,7 @@
   ea-cli kill on "reason" | off     engage / release the kill switch (release is CLI-only)
   ea-cli decisions [N]              recent journal entries
   ea-cli monitor [--interval 30]    publish status snapshots for the dashboard (runs until Ctrl+C)
+  ea-cli calendar                   economic calendar health, blackouts now, next 24h, symbol legs
 """
 
 from __future__ import annotations
@@ -63,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     p_kill.add_argument("reason", nargs="?", default="manual")
     p_dec = sub.add_parser("decisions")
     p_dec.add_argument("limit", nargs="?", type=int, default=10)
+    sub.add_parser("calendar")
     p_mon = sub.add_parser("monitor")
     p_mon.add_argument("--interval", type=float, default=30.0, help="seconds between snapshots")
     args = parser.parse_args(argv)
@@ -88,6 +90,8 @@ def main(argv: list[str] | None = None) -> int:
                 print("kill switch released")
         elif args.cmd == "decisions":
             _print(service.journal.recent_decisions(args.limit))
+        elif args.cmd == "calendar":
+            _print(service.calendar_report())
         elif args.cmd == "monitor":
             run_monitor(service, args.interval)
     finally:

@@ -69,3 +69,10 @@ def test_correlation():
     m = correlation_matrix({"A": a, "B": a, "C": make_candles(1.1, 0.001, 200, 60, phase=3.0)})
     assert m[("A", "B")] == pytest.approx(1.0) and m[("B", "A")] == pytest.approx(1.0)
     assert m[("A", "C")] < 0.9
+
+
+def test_prompts_forbid_trading_symbols_in_blackout():
+    from ea.llm.prompts import MCP_PROMPT, SYSTEM_PROMPT
+
+    rule = '- Never propose BUY/SELL for a symbol whose currency is listed under "blackout now".'
+    assert rule in SYSTEM_PROMPT and rule in MCP_PROMPT

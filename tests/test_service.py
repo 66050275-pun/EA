@@ -152,3 +152,95 @@ def test_monitor_survives_errors(capsys):
 
     run_monitor(Broken(), interval=0, iterations=2)
     assert capsys.readouterr().err.count("terminal disconnected") == 2
+
+
+# ---------------------------------------------------------------- economic calendar wiring
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from ea.config import NewsConfig  # noqa: E402
+from ea.news.calendar import CalendarService  # noqa: E402
+from ea.news.models import CalendarEvent  # noqa: E402
+
+CLOCK = datetime(2026, 12, 4, 13, 10, tzinfo=timezone.utc)
+
+
+def news_event(uid, minutes, cur="USD", title="Nonfarm Payrolls", impact="high"):
+    return CalendarEvent(uid, "mt5", CLOCK + timedelta(minutes=minutes), cur, title, impact,
+                         "180K", "150K", None, True, None)
+
+
+class Src:
+    def __init__(self, events):
+        self.events = events
+
+    def load(self, now):
+        return self.events
+
+
+def cal_service(events, ff_events=None, dry_run=True):
+    gw = FakeGateway()
+    cal = CalendarService(NewsConfig(), Src(events), Src(ff_events))
+    trading = TradingConfig(watchlist=("EURUSD", "GBPUSD", "XAUUSD", "US30"), dry_run=dry_run)
+    svc = TradingService(gw, RiskConfig(), trading, Journal(":memory:"), calendar=cal, clock=lambda: CLOCK)
+    return svc, gw
+
+
+def test_blackout_blocks_submit_and_tradeable_symbols():
+    svc, gw = cal_service([news_event("mt5:1", 20)])
+    out = svc.submit_signal(SIGNAL)
+    assert out["decision"]["rejections"][0]["code"] == "NEWS_BLACKOUT"
+    assert svc.tradeable_symbols() == ["US30"]  # no USD leg without an override
+    assert set(svc.active_blackouts()) == {"USD"}
+    assert "USD" in svc.watchlist_currencies() and "EUR" in svc.watchlist_currencies()
+
+
+def test_no_blackout_after_window_allows_trade():
+    svc, _ = cal_service([news_event("mt5:1", -31)])
+    assert svc.submit_signal(SIGNAL)["decision"]["status"] == "APPROVED"
+    assert svc.tradeable_symbols() == ["EURUSD", "GBPUSD", "XAUUSD", "US30"]
+
+
+def test_unavailable_calendar_blocks_everything():
+    svc, _ = cal_service(None, None)
+    assert svc.submit_signal(SIGNAL)["decision"]["rejections"][0]["code"] == "CALENDAR_UNAVAILABLE"
+    assert svc.tradeable_symbols() == []
+
+
+def test_snapshot_text_includes_calendar_section():
+    svc, _ = cal_service([news_event("mt5:1", 20)])
+    text = svc.market_snapshot(["EURUSD"])
+    assert "## Economic calendar (source: mt5, times Asia/Bangkok)" in text
+    assert "blackout now: USD until 21:00 (Nonfarm Payrolls 20:30)" in text
+
+
+def test_publish_status_stores_calendar_status_and_latest_events():
+    svc, _ = cal_service([news_event("mt5:1", 20), news_event("mt5:2", 60, cur="JPY", title="BoJ"),
+                          news_event("mt5:3", 60 * 49, title="Too far")])
+    payload = svc.publish_status()
+    assert payload["calendar"]["status"] == "ok_mt5" and payload["calendar"]["source"] == "mt5"
+    assert payload["calendar"]["blackouts"][0]["currency"] == "USD"
+    latest = svc.journal.get_json("calendar_latest")
+    assert latest["status"] == "ok_mt5"
+    assert [e["uid"] for e in latest["events"]] == ["mt5:1"]  # JPY not on the watchlist, +49h beyond window
+
+
+def test_calendar_report_for_cli():
+    svc, _ = cal_service([news_event("mt5:1", 20)])
+    rep = svc.calendar_report()
+    assert rep["status"] == "ok_mt5" and rep["blackouts_now"][0]["currency"] == "USD"
+    assert rep["next_24h"][0]["title"] == "Nonfarm Payrolls"
+    assert rep["legs"]["XAUUSD"] == [["XAU", 1], ["USD", -1]]
+
+
+def test_journal_json_kv_round_trip():
+    j = Journal(":memory:")
+    assert j.get_json("x") is None
+    j.set_json("x", {"a": [1, 2]})
+    assert j.get_json("x") == {"a": [1, 2]}
+
+
+def test_service_without_calendar_is_unchanged():
+    svc, _ = make_service()
+    assert "Economic calendar" not in svc.market_snapshot(["EURUSD"])
+    assert svc.submit_signal(SIGNAL)["decision"]["status"] == "APPROVED"
+    assert svc.publish_status()["calendar"]["status"] == "disabled"

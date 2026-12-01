@@ -2,10 +2,27 @@
 
 from __future__ import annotations
 
-from ea.config import load_config
+from pathlib import Path
+
+from ea.config import AppConfig, load_config
 from ea.gateway.mt5 import MT5Gateway
 from ea.journal import Journal
+from ea.news.calendar import CalendarService
+from ea.news.sources import ForexFactoryCalendar, MT5FileCalendar, default_mt5_calendar_path
 from ea.service import TradingService
+
+
+def build_calendar(cfg: AppConfig) -> CalendarService | None:
+    news = cfg.news
+    if not news.enabled:
+        return None
+    mt5_path = Path(news.mt5_calendar_path) if news.mt5_calendar_path else default_mt5_calendar_path()
+    mt5 = MT5FileCalendar(mt5_path, news.mt5_stale_after_minutes) if mt5_path else None
+    ff = None
+    if news.forexfactory_enabled:
+        cache = Path(cfg.journal_path).parent / "ff_calendar_cache.json"
+        ff = ForexFactoryCalendar(news.forexfactory_url, cache, news.ff_refresh_minutes)
+    return CalendarService(news, mt5, ff)
 
 
 def build_service(config_path: str | None) -> tuple[TradingService, MT5Gateway]:
@@ -20,5 +37,13 @@ def build_service(config_path: str | None) -> tuple[TradingService, MT5Gateway]:
         server=cfg.mt5.server,
     )
     gateway.connect()
-    service = TradingService(gateway, cfg.risk, cfg.trading, Journal(cfg.journal_path))
+    service = TradingService(
+        gateway,
+        cfg.risk,
+        cfg.trading,
+        Journal(cfg.journal_path),
+        calendar=build_calendar(cfg),
+        news=cfg.news,
+        display_tz=cfg.dashboard.timezone,
+    )
     return service, gateway
