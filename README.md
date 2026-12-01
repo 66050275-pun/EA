@@ -167,6 +167,35 @@ ea-dashboard --config data/demo.toml
 2. ผูกโดเมนย่อย เช่น `ea.example.com` → `http://127.0.0.1:8501`
 3. **สำคัญ:** ใน Cloudflare Zero Trust → Access → Applications ให้สร้าง Self-hosted app ครอบโดเมนนั้น แล้วอนุญาตเฉพาะอีเมลของคุณ (One-time PIN) เพราะหน้านี้มีปุ่ม Kill switch ถ้าไม่ตั้ง Access ใครมีลิงก์ก็กดได้
 
+## ปฏิทินข่าวเศรษฐกิจ (ตัวกรองข่าว)
+
+ออกแบบตาม `docs/superpowers/specs/2026-12-01-news-calendar-design.md`
+
+| ส่วน | ทำอะไร |
+|---|---|
+| แหล่งข่าว | **MT5 เป็นหลัก** (Service `mql5/EA_CalendarExport.mq5` เขียน JSON ทุก 60 วิ) และ **ForexFactory เป็นตัวสำรอง** เมื่อไฟล์ MT5 เก่ากว่า 10 นาที เสีย หรือว่าง |
+| ด่าน `NEWS_BLACKOUT` | ห้ามเปิดไม้ใหม่ 30 นาทีก่อนถึง 30 นาทีหลังข่าว High ของสกุลเงินที่เกี่ยวข้อง (ข่าว USD บล็อก EURUSD, GBPUSD, XAUUSD และ US30 เมื่อตั้ง override) |
+| ด่าน `CALENDAR_UNAVAILABLE` | ถ้าใช้ไม่ได้ทั้งสองแหล่ง ระบบจะหยุดเปิดไม้ใหม่ (`calendar_unavailable_policy = "block"`) |
+| จัดการไม้ก่อนข่าว 10 นาที | ทำเฉพาะไม้ของ EA: ไม้ที่ SL อยู่ที่ BE แล้วไม่แตะ, ไม้กำไร (เกิน stops level + spread) เลื่อน SL ไป BE, ไม้ที่ยังไม่กำไรปิดทิ้ง (`pre_news_losing_action = "keep"` เพื่อปล่อยไว้) ทำครั้งเดียวต่อไม้ต่อข่าว ลองใหม่ได้สูงสุด 3 ครั้ง และตอน dry run จะบันทึกอย่างเดียว |
+| ข้อมูลให้ AI | ต่อท้าย market snapshot: ช่วงห้ามตอนนี้, ข่าวใน 4 ชม. ข้างหน้า, ข่าวที่เพิ่งออกเทียบค่าคาด ("above/below forecast" ไม่ใช้ beat/miss) และข่าวที่ไม่มีเวลาแน่นอน (แจ้งเฉยๆ ไม่ห้ามเทรด) |
+
+### ติดตั้งบน VPS
+
+1. เปิด **MetaEditor** (กด F4 ใน MT5) → เปิดไฟล์ `mql5/EA_CalendarExport.mq5` → **Compile** (F7) ต้องไม่มี error
+2. ใน MT5: หน้าต่าง **Navigator → Services** → คลิกขวา **Add Service** → เลือก `EA_CalendarExport` → **Start**
+3. รอประมาณ 1 นาที แล้วรัน:
+   ```powershell
+   ea-cli calendar
+   ```
+   ต้องเห็น `"status": "ok_mt5"`, ข่าวใน `next_24h` และ `legs` ของแต่ละสัญลักษณ์
+   **ให้เช็กว่า XAUUSD และ BTCUSD มี `["USD", -1]`** ถ้าโบรกเกอร์ตั้งชื่อสกุลเงินไม่ตรง ให้เพิ่มใน `[risk.exposure_overrides]`
+4. ให้ `ea-cli monitor` รันค้างไว้ เพราะตัวจัดการไม้ก่อนข่าวทำงานในลูปนี้ (ทุก 30 วิ)
+
+ถ้าเห็น `"status": "fallback_forexfactory"` แปลว่า Service ใน MT5 ไม่ทำงาน ระบบใช้ข้อมูลสำรองอยู่ ซึ่งไม่มีค่าจริงของข่าว
+ถ้าเห็น `"unavailable"` แปลว่าไม่มีข้อมูลข่าวเลย และระบบจะไม่เปิดไม้ใหม่จนกว่าจะแก้
+
+ค่าตั้งทั้งหมดอยู่ในหัวข้อ `[news]` ของ `config/settings.toml` (ดูตัวอย่างและคำอธิบายใน `config/settings.example.toml`)
+
 ## รันเทสต์
 
 ```bash

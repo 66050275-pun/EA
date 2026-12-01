@@ -122,3 +122,15 @@ def test_ff_fetch_failure_without_cache_returns_none(tmp_path):
 
 def test_ff_garbage_response_returns_none(tmp_path):
     assert ForexFactoryCalendar("u", tmp_path / "c.json", 60, fetch=Fetch(payload=b"<html>")).load(NOW) is None
+
+
+def test_mql5_exporter_writes_every_key_of_the_fixture_contract():
+    """The MQL5 service can't be compiled here; at least pin its JSON keys to the fixture."""
+    src = (Path(__file__).parents[1] / "mql5" / "EA_CalendarExport.mq5").read_text()
+    data = json.loads((FIX / "mt5_calendar.json").read_text())
+    keys = set(data) | set(data["events"][0])
+    missing = [k for k in sorted(keys) if f'\\"{k}\\"' not in src]
+    assert missing == []
+    for value in ('"datetime"', '"date"', '"notime"', '"tentative"', '"high"', '"medium"', '"low"',
+                  '\\"positive\\"', '\\"negative\\"', "FILE_COMMON", "#property service"):
+        assert value in src
