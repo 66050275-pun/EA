@@ -80,13 +80,17 @@ class Journal:
 
     # ---- decisions ----
     def log_decision(
-        self, signal: dict[str, Any], decision: dict[str, Any], order_result: dict[str, Any] | None = None
+        self,
+        signal: dict[str, Any],
+        decision: dict[str, Any],
+        order_result: dict[str, Any] | None = None,
+        ts: str | None = None,
     ) -> int:
         with self._db:
             cur = self._db.execute(
                 "INSERT INTO decisions (ts, symbol, status, signal, decision, order_result) VALUES (?,?,?,?,?,?)",
                 (
-                    _now(),
+                    ts or _now(),
                     decision.get("symbol", signal.get("symbol", "")),
                     decision.get("status", ""),
                     json.dumps(signal),

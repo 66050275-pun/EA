@@ -1,0 +1,5 @@
+# Used by Streamlit Community Cloud for streamlit_app.py (dashboard demo only).
+# The full trading system installs from pyproject.toml: pip install -e ".[mt5,dashboard]"
+streamlit>=1.50
+pandas>=2
+altair>=5

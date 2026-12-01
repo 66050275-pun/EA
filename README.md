@@ -147,6 +147,18 @@ echo 'journal_path = "data/demo.sqlite3"' > data/demo.toml
 ea-dashboard --config data/demo.toml
 ```
 
+### เวอร์ชันสาธิตบน Streamlit Community Cloud (streamlit.app)
+
+`streamlit_app.py` ที่ root ของ repo เปิดแดชบอร์ดใน **โหมดสาธิต (ข้อมูลสมมติ)** และใช้แค่ `requirements.txt` (ไม่ต้องมี MT5 หรือ MCP)
+
+1. เข้า https://share.streamlit.io แล้วล็อกอินด้วย GitHub
+2. กด **Create app** → **Deploy a public app from GitHub**
+3. เลือก Repository `66050275-pun/EA`, Branch `main`, Main file path `streamlit_app.py`
+4. (ไม่บังคับ) ตั้ง App URL เช่น `ea-dashboard` แล้วกด **Deploy**
+
+> repo นี้เป็น public ทุกคนที่มีลิงก์จะเปิดดูได้ จึงล็อกให้บน Cloud แสดงได้แค่ข้อมูลสมมติ **ห้ามนำข้อมูลบัญชีจริงขึ้น Streamlit Cloud จาก repo นี้**
+> นอกจากนี้ Streamlit Cloud ไม่สามารถอ่านไฟล์ journal บน VPS ได้อยู่แล้ว ถ้าต้องการดูข้อมูลจริงจากเว็บ ให้ใช้ Cloudflare Tunnel ด้านล่าง หรือส่งข้อมูลขึ้นฐานข้อมูลออนไลน์ที่มีระบบล็อกอิน
+
 ### เปิดดูจากมือถือแบบปลอดภัย (Cloudflare Tunnel + Access)
 
 `ea-dashboard` ฟังที่ `127.0.0.1` เท่านั้น **อย่าเปิดพอร์ต 8501 สู่อินเทอร์เน็ต** ให้ใช้ Tunnel:

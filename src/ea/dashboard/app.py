@@ -5,6 +5,7 @@ crash the trading process. Its single write is engaging the kill switch, which
 only makes the system safer; releasing it stays a CLI-only action.
 
 Run:  ea-dashboard --config config/settings.toml
+Demo: streamlit run streamlit_app.py   (synthetic data, used on Streamlit Community Cloud)
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 import streamlit as st
@@ -19,9 +21,14 @@ import streamlit as st
 from ea.config import AppConfig, load_config
 from ea.dashboard import charts as C
 from ea.dashboard import data as D
+from ea.dashboard import demo as demo_data
 from ea.journal import Journal
 
-st.set_page_config(page_title="EA Dashboard", page_icon="📈", layout="wide")
+# Set by main(); module globals so the render functions stay simple.
+CFG: AppConfig
+JOURNAL: Journal
+DCFG = AppConfig().dashboard
+DEMO = False
 
 
 def _config_path() -> str:
@@ -39,6 +46,14 @@ def get_config(path: str) -> AppConfig:
 @st.cache_resource
 def get_journal(path: str) -> Journal:
     return Journal(path)
+
+
+@st.cache_resource
+def get_demo_journal() -> Journal:
+    """One synthetic journal per server process, in a temp file (never the real one)."""
+    journal = Journal(os.path.join(tempfile.mkdtemp(prefix="ea-demo-"), "demo.sqlite3"))
+    demo_data.seed(journal)
+    return journal
 
 
 def theme() -> str:
@@ -60,10 +75,6 @@ def ago(seconds: float) -> str:
         return f"{seconds / 60:.0f} นาทีที่แล้ว"
     return f"{seconds / 3600:.1f} ชั่วโมงที่แล้ว"
 
-
-CFG = get_config(_config_path())
-JOURNAL = get_journal(CFG.journal_path)
-DCFG = CFG.dashboard
 
 
 # --------------------------------------------------------------------------- header
@@ -95,6 +106,9 @@ def render_header(snap: dict | None, kill: dict | None, age: float | None) -> No
             else:
                 st.badge(f"สด · {ago(age)}", icon=":material/sensors:", color="green")
 
+    if DEMO:
+        st.info("**โหมดสาธิต:** ทุกตัวเลขในหน้านี้เป็นข้อมูลสมมติ ยังไม่ได้เชื่อมกับบัญชี MT5 จริง",
+                icon=":material/science:")
     if kill:
         st.error(f"**Kill switch เปิดอยู่:** {kill.get('reason')} · ตั้งแต่ {local_time(kill.get('since'))}  \n"
                  "ระบบจะไม่เปิดออเดอร์ใหม่ ส่วนโพซิชันที่เปิดอยู่ยังมี SL ที่โบรกเกอร์ ปลดได้จาก VPS ด้วย `ea-cli kill off`",
@@ -272,6 +286,9 @@ def render_controls(kill: dict | None) -> None:
         st.error(f"เปิดอยู่: {kill.get('reason')} · ตั้งแต่ {local_time(kill.get('since'))}", icon=":material/block:")
         st.markdown("การปลดต้องทำบนเครื่อง VPS โดยคนเท่านั้น:")
         st.code("ea-cli kill off", language="bash")
+        if DEMO and st.button("ปลด (มีเฉพาะในโหมดสาธิต)", icon=":material/science:"):
+            JOURNAL.release_kill_switch()
+            st.rerun()
     else:
         st.caption("หยุดการเปิดออเดอร์ใหม่ทั้งหมดทันที (ไม่ปิดโพซิชันเดิม เพราะทุกโพซิชันมี SL ที่โบรกเกอร์อยู่แล้ว)")
         with st.form("kill_form", border=True):
@@ -307,8 +324,9 @@ def render_controls(kill: dict | None) -> None:
 
 
 # --------------------------------------------------------------------------- page
-@st.fragment(run_every=DCFG.refresh_seconds)
 def live_page() -> None:
+    if DEMO:
+        demo_data.tick(JOURNAL)  # stands in for `ea-cli monitor`
     snap = JOURNAL.latest_snapshot()
     kill = JOURNAL.kill_switch()  # read directly: fresher than the snapshot
     age = D.heartbeat_age(snap["ts"]) if snap else None
@@ -329,8 +347,24 @@ def live_page() -> None:
     with t_ctl:
         render_controls(kill)
 
+    source = "ข้อมูลสมมติ (demo)" if DEMO else f"journal: `{CFG.journal_path}`"
     st.caption(f"รีเฟรชอัตโนมัติทุก {DCFG.refresh_seconds} วินาที · เวลาแสดงเป็น {DCFG.timezone} · "
-               f"journal: `{CFG.journal_path}` · {datetime.now(timezone.utc):%H:%M:%S} UTC")
+               f"{source} · {datetime.now(timezone.utc):%H:%M:%S} UTC")
 
 
-live_page()
+def main(demo: bool = False) -> None:
+    global CFG, JOURNAL, DCFG, DEMO
+    st.set_page_config(page_title="EA Dashboard", page_icon="📈", layout="wide")
+    DEMO = demo
+    if demo:
+        CFG = AppConfig()
+        JOURNAL = get_demo_journal()
+    else:
+        CFG = get_config(_config_path())
+        JOURNAL = get_journal(CFG.journal_path)
+    DCFG = CFG.dashboard
+    st.fragment(live_page, run_every=DCFG.refresh_seconds)()
+
+
+if __name__ == "__main__":
+    main(demo=os.environ.get("EA_DEMO") == "1")

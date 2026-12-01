@@ -115,3 +115,31 @@ def test_kill_switch_from_dashboard_requires_confirmation(app):
     assert ks and ks["reason"] == "dashboard: NFP"
     # release is not offered in the UI
     assert not any("release" in b.label.lower() or "ปลด" in b.label for b in at.button)
+
+
+def test_cloud_entry_point_runs_demo_mode():
+    entry = str(Path(__file__).resolve().parents[1] / "streamlit_app.py")
+    at = AppTest.from_file(entry, default_timeout=30).run()
+    assert not at.exception
+    assert any("โหมดสาธิต" in i.value for i in at.info)
+    assert any("Equity" in m.label for m in at.metric)
+    # demo-only release exists after engaging, and works
+    at.text_input[0].input("test")
+    at.checkbox[0].check()
+    at.button[0].click().run()
+    release = [b for b in at.button if "โหมดสาธิต" in b.label]
+    assert release
+    release[0].click().run()
+    assert not any("Kill switch เปิดอยู่" in e.value for e in at.error)
+
+
+def test_demo_tick_appends_fresh_snapshot():
+    from ea.dashboard import demo
+
+    j = Journal(":memory:")
+    demo.seed(j, now=datetime(2026, 12, 1, tzinfo=timezone.utc), days=1)
+    n = len(j.equity_history())
+    assert demo.tick(j, now=datetime(2026, 12, 1, 0, 1, tzinfo=timezone.utc))
+    assert not demo.tick(j, now=datetime(2026, 12, 1, 0, 1, 5, tzinfo=timezone.utc))  # too soon
+    assert len(j.equity_history()) == n + 1
+    assert len(j.recent_decisions(100)) == 60
