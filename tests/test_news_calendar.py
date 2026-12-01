@@ -187,3 +187,17 @@ def test_is_blocking_matches_blackout_rules():
     untimed = ev("3", datetime(2026, 12, 4, tzinfo=UTC), known=False)
     assert not svc.is_blocking(untimed, T)
     assert service(untimed_event_policy="block_day").is_blocking(untimed, T)
+
+
+def test_policy_values_are_validated_and_normalised(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[news]\ncalendar_unavailable_policy = "Block"\npre_news_losing_action = "CLOSE"\n'
+                 'untimed_event_policy = "Block_Day"\n')
+    n = load_config(p).news
+    assert (n.calendar_unavailable_policy, n.pre_news_losing_action, n.untimed_event_policy) == \
+        ("block", "close", "block_day")
+    for bad in ('calendar_unavailable_policy = "blocked"', 'pre_news_losing_action = "exit"',
+                'untimed_event_policy = "block-day"'):
+        p.write_text(f"[news]\n{bad}\n")
+        with pytest.raises(ValueError, match="must be one of"):
+            load_config(p)

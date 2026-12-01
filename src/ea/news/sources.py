@@ -47,7 +47,14 @@ class MT5FileCalendar:
 
     def load(self, now: datetime) -> list[CalendarEvent] | None:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = self.path.read_bytes()
+            try:
+                text = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                # older exporter / ANSI code page (e.g. a Thai terminal): keys and numbers are ASCII,
+                # so a lossy decode only garbles event titles
+                text = raw.decode("utf-8", errors="replace")
+            data = json.loads(text)
             generated = _utc(data["generated_utc"])
             events = [self._event(e) for e in data["events"]]
         except (OSError, ValueError, KeyError, TypeError):
@@ -61,17 +68,23 @@ class MT5FileCalendar:
 
     @staticmethod
     def _event(e: dict[str, Any]) -> CalendarEvent:
+        timed = e.get("time_mode") == "datetime"
+        when = _utc(e["time_utc"])
+        if not timed and e.get("date_local"):
+            # untimed events sit at 00:00 *server* time, i.e. the previous day in UTC for GMT+ brokers;
+            # keep their calendar date instead
+            when = datetime.fromisoformat(str(e["date_local"])).replace(tzinfo=timezone.utc)
         return CalendarEvent(
             uid=f"mt5:{e['id']}",
             source="mt5",
-            time_utc=_utc(e["time_utc"]),
+            time_utc=when,
             currency=str(e["currency"]).upper(),
             title=str(e["title"]),
             impact=str(e["importance"]).lower(),
             forecast=_text(e.get("forecast")),
             previous=_text(e.get("previous")),
             actual=_text(e.get("actual")),
-            time_known=e.get("time_mode") == "datetime",
+            time_known=timed,
             effect=_text(e.get("impact_type")),
         )
 
@@ -98,7 +111,9 @@ class ForexFactoryCalendar:
         try:
             raw = json.loads(self._fetch(self.url))
             events = self._parse(raw)
-        except Exception:  # network, HTTP, JSON or schema problems all mean "fetch failed"
+            if not events:
+                raise ValueError("ForexFactory feed is empty")
+        except Exception:  # network, HTTP, JSON, schema or empty feed all mean "fetch failed"
             return self._stale_cache_events(cache, now)
         self._write_cache({"fetched_utc": now.isoformat(), "raw": raw})
         return events
@@ -144,11 +159,14 @@ class ForexFactoryCalendar:
                 or "all day" in title.lower()
             )
             digest = hashlib.sha1(f"{title}|{e['country']}|{date}".encode()).hexdigest()[:12]
+            when = _utc(date)
+            if untimed:  # keep the feed's calendar date, not a converted placeholder time
+                when = datetime.combine(local.date(), datetime.min.time(), timezone.utc)
             events.append(
                 CalendarEvent(
                     uid=f"ff:{digest}",
                     source="forexfactory",
-                    time_utc=_utc(date),
+                    time_utc=when,
                     currency=str(e["country"]).upper(),
                     title=title,
                     impact=str(e.get("impact", "")).lower(),

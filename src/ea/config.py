@@ -72,6 +72,13 @@ class AppConfig:
     journal_path: str = "data/journal.sqlite3"
 
 
+_NEWS_CHOICES = {
+    "calendar_unavailable_policy": {"block", "allow"},
+    "pre_news_losing_action": {"close", "keep"},
+    "untimed_event_policy": {"inform", "block_day"},
+}
+
+
 def _pick(cls: type, data: dict[str, Any]) -> dict[str, Any]:
     known = {f.name for f in fields(cls)}
     unknown = set(data) - known
@@ -104,6 +111,13 @@ def load_config(path: str | Path | None) -> AppConfig:
     for key in ("blackout_impacts", "context_impacts"):
         if key in news_data:
             news_data[key] = tuple(str(v).lower() for v in news_data[key])
+    for key, allowed in _NEWS_CHOICES.items():
+        if key in news_data:
+            value = str(news_data[key]).strip().lower()
+            if value not in allowed:
+                # a typo must not silently fall back to the permissive behaviour
+                raise ValueError(f"[news] {key} must be one of {sorted(allowed)}, got {news_data[key]!r}")
+            news_data[key] = value
 
     return AppConfig(
         mt5=MT5Config(**_pick(MT5Config, mt5_data)),

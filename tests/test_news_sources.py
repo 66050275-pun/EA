@@ -134,3 +134,34 @@ def test_mql5_exporter_writes_every_key_of_the_fixture_contract():
     for value in ('"datetime"', '"date"', '"notime"', '"tentative"', '"high"', '"medium"', '"low"',
                   '\\"positive\\"', '\\"negative\\"', "FILE_COMMON", "#property service"):
         assert value in src
+
+
+# ---------------------------------------------------------------- final-review fixes
+def test_mql5_uses_bool_calendar_value_history_and_writes_utf8():
+    src = (Path(__file__).parents[1] / "mql5" / "EA_CalendarExport.mq5").read_text()
+    assert "int n = CalendarValueHistory" not in src  # it returns bool, not a count
+    assert "ArraySize(values)" in src
+    assert "CP_UTF8" in src and "FILE_BIN" in src
+
+
+def test_mt5_non_utf8_file_still_loads(tmp_path):
+    data = json.loads((FIX / "mt5_calendar.json").read_text())
+    data["events"][0]["title"] = "การจ้างงานนอกภาคเกษตร"
+    p = tmp_path / "c.json"
+    p.write_bytes(json.dumps(data, ensure_ascii=False).encode("cp874"))  # Thai-language terminal, ANSI file
+    evs = MT5FileCalendar(p, 10).load(NOW)
+    assert evs and evs[0].uid == "mt5:101" and evs[0].currency == "USD"
+
+
+def test_mt5_untimed_event_uses_server_local_date(mt5_file):
+    boj = next(e for e in MT5FileCalendar(mt5_file, 10).load(NOW) if e.uid == "mt5:104")
+    assert boj.time_utc == datetime(2026, 12, 4, tzinfo=UTC)  # not 2026-12-03T22:00Z
+
+
+def test_ff_untimed_event_keeps_its_feed_date(tmp_path):
+    evs = {e.title: e for e in ForexFactoryCalendar("u", tmp_path / "c.json", 60, fetch=Fetch()).load(NOW)}
+    assert evs["BOJ Policy Rate"].time_utc == datetime(2026, 12, 4, tzinfo=UTC)
+
+
+def test_ff_empty_feed_counts_as_unavailable(tmp_path):
+    assert ForexFactoryCalendar("u", tmp_path / "c.json", 60, fetch=Fetch(payload=b"[]")).load(NOW) is None

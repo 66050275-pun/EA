@@ -173,3 +173,14 @@ def test_service_run_news_guard_uses_due_events():
     later = TradingService(gw, RiskConfig(), TradingConfig(watchlist=("EURUSD",)), Journal(":memory:"),
                            calendar=CalendarService(NewsConfig(), Src(), None), clock=lambda: T - timedelta(minutes=11))
     assert later.run_news_guard() == []
+
+
+def test_two_due_events_on_one_currency_act_once_per_position():
+    gw, j = Gateway(), Journal(":memory:")
+    retail = CalendarEvent("mt5:102", "mt5", T, "USD", "Retail Sales", "high", None, None, None, True, None)
+    losing = gw.add_position("EURUSD", Side.BUY, 0.5, 1.1010, sl=1.0990)
+    winning = gw.add_position("GBPUSD", Side.BUY, 0.5, 1.2690, sl=1.2670)
+    acts = guard(gw, j).run([NFP, retail], NOW)
+    assert gw.closed == [losing.ticket] and gw.modified == [(winning.ticket, 1.2690, None)]
+    assert sorted(a.status for a in acts) == ["DONE", "DONE"]
+    assert guard(gw, j).run([NFP, retail], NOW) == []  # both (ticket, event) keys recorded

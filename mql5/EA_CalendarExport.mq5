@@ -12,6 +12,9 @@
 //|   events[]:                                                      |
 //|     id           int     MqlCalendarValue.id                      |
 //|     time_utc     "YYYY-MM-DDTHH:MM:SSZ"                           |
+//|     date_local   "YYYY-MM-DD" calendar date in server time        |
+//|                  (used for untimed events: their time is 00:00    |
+//|                  server time, which is the previous day in UTC)   |
 //|     currency     "USD" ...  (MqlCalendarCountry.currency)         |
 //|     title        string  (MqlCalendarEvent.name)                  |
 //|     importance   "low" | "medium" | "high"                        |
@@ -19,6 +22,7 @@
 //|     forecast / previous / actual   string like "180K", "3.2%" or null |
 //|     impact_type  "positive" | "negative" | null                   |
 //|                                                                  |
+//| Encoding: UTF-8 (event names follow the terminal language).       |
 //| Install: MetaEditor -> open this file -> Compile (F7).            |
 //| Terminal: Navigator -> Services -> right click -> Add Service,    |
 //| choose EA_CalendarExport, then Start. Check with `ea-cli calendar`.|
@@ -40,6 +44,14 @@ string IsoUtc(const datetime t)
    MqlDateTime s;
    TimeToStruct(t, s);
    return StringFormat("%04d-%02d-%02dT%02d:%02d:%02dZ", s.year, s.mon, s.day, s.hour, s.min, s.sec);
+  }
+
+//--- "YYYY-MM-DD" of a server-time datetime
+string DateOnly(const datetime t)
+  {
+   MqlDateTime s;
+   TimeToStruct(t, s);
+   return StringFormat("%04d-%02d-%02d", s.year, s.mon, s.day);
   }
 
 //--- JSON string literal with escaping
@@ -107,12 +119,13 @@ bool ExportOnce()
    const long     offset     = (long)(server_now - TimeGMT());   // server time - UTC, seconds
 
    MqlCalendarValue values[];
-   const int n = CalendarValueHistory(values, server_now - InpDaysBack * 86400, server_now + InpDaysAhead * 86400);
-   if(n < 0)
+   // CalendarValueHistory returns bool (success), not a count: the count is the array size.
+   if(!CalendarValueHistory(values, server_now - InpDaysBack * 86400, server_now + InpDaysAhead * 86400))
      {
       PrintFormat("EA_CalendarExport: CalendarValueHistory failed, error %d", GetLastError());
       return false;
      }
+   const int n = ArraySize(values);
 
    string json = "{\"generated_utc\": " + JsonStr(IsoUtc(TimeGMT())) +
                  ", \"server_offset_sec\": " + IntegerToString(offset) + ",\n \"events\": [";
@@ -136,6 +149,7 @@ bool ExportOnce()
       first = false;
       json += "{\"id\": " + IntegerToString((long)values[i].id) +
               ", \"time_utc\": " + JsonStr(IsoUtc((datetime)((long)values[i].time - offset))) +
+              ", \"date_local\": " + JsonStr(DateOnly(values[i].time)) +
               ", \"currency\": " + JsonStr(country.currency) +
               ", \"title\": " + JsonStr(ev.name) +
               ", \"importance\": " + JsonStr(Importance(ev.importance)) +
@@ -147,14 +161,16 @@ bool ExportOnce()
      }
    json += "\n ]}\n";
 
-   //--- write a temp file, then rename over the real one, so readers never see half a file
-   const int h = FileOpen(TMP_FILE, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON);
+   //--- write UTF-8 bytes to a temp file, then rename over the real one (readers never see half a file)
+   uchar bytes[];
+   const int len = StringToCharArray(json, bytes, 0, WHOLE_ARRAY, CP_UTF8);
+   const int h = FileOpen(TMP_FILE, FILE_WRITE | FILE_BIN | FILE_COMMON);
    if(h == INVALID_HANDLE)
      {
       PrintFormat("EA_CalendarExport: cannot open %s, error %d", TMP_FILE, GetLastError());
       return false;
      }
-   FileWriteString(h, json);
+   FileWriteArray(h, bytes, 0, len > 0 ? len - 1 : 0);   // drop the terminating NUL
    FileClose(h);
    if(!FileMove(TMP_FILE, FILE_COMMON, OUT_FILE, FILE_REWRITE | FILE_COMMON))
      {

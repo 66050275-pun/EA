@@ -76,13 +76,24 @@ class TradingService:
     def symbol_legs(self, symbol: str) -> tuple[tuple[str, int], ...]:
         return self._legs(self.gw.symbol_spec(symbol))
 
-    def watchlist_currencies(self) -> set[str]:
-        return {leg for symbol in self.trading.watchlist for leg, _ in self.symbol_legs(symbol)}
+    def _safe_legs(self, symbol: str) -> tuple[tuple[str, int], ...] | None:
+        """Legs, or None when the broker can't resolve the symbol (it must not break everything else)."""
+        try:
+            return self.symbol_legs(symbol)
+        except Exception:
+            return None
 
-    def active_blackouts(self) -> dict[str, Blackout]:
+    def watchlist_currencies(self) -> set[str]:
+        return {leg for s in self.trading.watchlist for leg, _ in (self._safe_legs(s) or ())}
+
+    def active_blackouts(self, watchlist_only: bool = False) -> dict[str, Blackout]:
+        """Blackouts per currency. The engine gets all of them (it checks the signal's own legs);
+        displays pass watchlist_only=True."""
         if self.calendar is None:
             return {}
-        return self.calendar.blackouts(self.calendar_snapshot(), self.clock(), self.watchlist_currencies())
+        snap = self.calendar_snapshot()
+        currencies = self.watchlist_currencies() if watchlist_only else {e.currency for e in snap.events}
+        return self.calendar.blackouts(snap, self.clock(), currencies)
 
     def _calendar_blocked(self) -> bool:
         return self.calendar is not None and self.calendar.trading_blocked(self.calendar_snapshot())
@@ -92,7 +103,12 @@ class TradingService:
         if self._calendar_blocked():
             return []
         blocked = set(self.active_blackouts())
-        return [s for s in self.trading.watchlist if not {leg for leg, _ in self.symbol_legs(s)} & blocked]
+        out = []
+        for s in self.trading.watchlist:
+            legs = self._safe_legs(s)
+            if legs is not None and not {leg for leg, _ in legs} & blocked:
+                out.append(s)
+        return out
 
     def run_news_guard(self) -> list[GuardAction]:
         """Handle open EA positions shortly before high-impact news (called by the monitor loop)."""
@@ -131,13 +147,16 @@ class TradingService:
             "status": snap.status,
             "source": snap.source_used,
             "generated_utc": snap.generated_utc.isoformat() if snap.generated_utc else None,
-            "blackouts_now": [_blackout_dict(b) for b in self.active_blackouts().values()],
+            "blackouts_now": [_blackout_dict(b) for b in self.active_blackouts(watchlist_only=True).values()],
             "next_24h": [
                 e.to_dict()
                 for e in sorted(snap.events, key=lambda e: e.time_utc)
                 if e.currency in wanted and now <= e.time_utc <= now + timedelta(hours=24)
             ],
-            "legs": {s: [list(leg) for leg in self.symbol_legs(s)] for s in self.trading.watchlist},
+            "legs": {
+                s: [list(leg) for leg in legs] if (legs := self._safe_legs(s)) is not None else "unavailable"
+                for s in self.trading.watchlist
+            },
         }
 
     # ------------------------------------------------------------ portfolio
@@ -248,7 +267,7 @@ class TradingService:
         payload["calendar"] = {
             "status": snap.status,
             "source": snap.source_used,
-            "blackouts": [_blackout_dict(b) for b in self.active_blackouts().values()],
+            "blackouts": [_blackout_dict(b) for b in self.active_blackouts(watchlist_only=True).values()],
         }
         if self.calendar is not None:
             self.journal.set_json(

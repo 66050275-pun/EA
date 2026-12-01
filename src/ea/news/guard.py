@@ -64,45 +64,54 @@ class NewsGuard:
         if not due:
             return []
         actions: list[GuardAction] = []
-        positions = [p for p in self.gw.positions() if self.magic is not None and p.magic == self.magic]
-        for event in due:
-            for pos in positions:
-                action = self._handle(pos, event)
-                if action is not None:
-                    actions.append(action)
+        for pos in self.gw.positions():
+            if self.magic is None or pos.magic != self.magic:
+                continue
+            action = self._handle(pos, due)
+            if action is not None:
+                actions.append(action)
         return actions
 
     # ------------------------------------------------------------------ one position
-    def _handle(self, pos: Position, event: CalendarEvent) -> GuardAction | None:
-        key = f"news_guard:{pos.ticket}:{event.uid}"
-        state = self.journal.get_json(key) or {"status": None, "attempts": 0}
-        if state["status"] in _FINISHED or state["attempts"] >= self.max_attempts:
+    def _handle(self, pos: Position, due: list[CalendarEvent]) -> GuardAction | None:
+        """Act at most once per position per run, even when several due events hit it."""
+        def key(e: CalendarEvent) -> str:
+            return f"news_guard:{pos.ticket}:{e.uid}"
+
+        states = {e.uid: self.journal.get_json(key(e)) or {"status": None, "attempts": 0} for e in due}
+        pending = [
+            e for e in due
+            if states[e.uid]["status"] not in _FINISHED and states[e.uid]["attempts"] < self.max_attempts
+        ]
+        if not pending:
             return None
         action = "CLOSE"
         try:
-            if event.currency not in {leg for leg, _ in self.legs_fn(pos.symbol)}:
-                return None
-            if _at_or_beyond_breakeven(pos):
+            currencies = {leg for leg, _ in self.legs_fn(pos.symbol)}
+            pending = [e for e in pending if e.currency in currencies]
+            if not pending or _at_or_beyond_breakeven(pos):
                 return None
             action = self._decide(pos)
             status, message, order = self._execute(pos, action)
         except Exception as exc:  # one bad position must not stop the others
             status, message, order = "FAILED", f"{type(exc).__name__}: {exc}", None
 
-        attempts = state["attempts"] + (1 if status == "FAILED" else 0)
-        self.journal.set_json(key, {"status": status, "attempts": attempts})
+        for e in pending:
+            attempts = states[e.uid]["attempts"] + (1 if status == "FAILED" else 0)
+            self.journal.set_json(key(e), {"status": status, "attempts": attempts})
+        titles = ", ".join(dict.fromkeys(e.title for e in pending))
         self.journal.log_decision(
             {
                 "action": f"PRE_NEWS_{action}",
                 "symbol": pos.symbol,
                 "ticket": pos.ticket,
-                "event": event.title,
+                "event": titles,
                 "rationale": message,
             },
             {"status": status, "symbol": pos.symbol, "rejections": []},
             order,
         )
-        return GuardAction(pos.ticket, pos.symbol, event.uid, action, status, message)
+        return GuardAction(pos.ticket, pos.symbol, pending[0].uid, action, status, message)
 
     def _decide(self, pos: Position) -> str:
         spec = self.gw.symbol_spec(pos.symbol)

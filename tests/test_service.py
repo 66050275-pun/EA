@@ -251,3 +251,14 @@ def test_calendar_latest_marks_events_causing_blackout():
     svc.publish_status()
     flags = {e["uid"]: e["blackout"] for e in svc.journal.get_json("calendar_latest")["events"]}
     assert flags == {"mt5:1": True, "mt5:2": False}
+
+
+def test_unresolvable_watchlist_symbol_does_not_break_evaluate_or_status():
+    gw = FakeGateway()
+    cal = CalendarService(NewsConfig(), Src([news_event("mt5:1", 20)]), None)
+    trading = TradingConfig(watchlist=("EURUSD", "BTCUSD"), dry_run=True)  # BTCUSD unknown to this broker
+    svc = TradingService(gw, RiskConfig(), trading, Journal(":memory:"), calendar=cal, clock=lambda: CLOCK)
+    assert svc.submit_signal(SIGNAL)["decision"]["rejections"][0]["code"] == "NEWS_BLACKOUT"
+    assert svc.publish_status()["calendar"]["blackouts"][0]["currency"] == "USD"
+    assert svc.tradeable_symbols() == []
+    assert svc.calendar_report()["legs"]["BTCUSD"] == "unavailable"
