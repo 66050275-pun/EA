@@ -21,6 +21,12 @@ raw_bars = 36               # raw bars shown to the LLM (3h of M5)
 correlation_timeframe = "H1"
 correlation_bars = 200
 
+[dashboard]
+refresh_seconds = 15         # page auto-refresh
+stale_after_seconds = 120    # warn when the monitor heartbeat is older than this
+timezone = "Asia/Bangkok"
+decisions_limit = 500
+
 [risk]
 risk_per_trade_pct = 1.0
 max_portfolio_heat_pct = 3.0

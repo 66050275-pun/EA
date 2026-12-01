@@ -1,6 +1,8 @@
 # EA: Autonomous AI Trading Agent บน MetaTrader 5
 
-โครงตามเอกสาร *Autonomous AI Trading Agent System* (v1.0) ครอบคลุม **Sprint 1 (Core MCP & Local Execution)** และ **Sprint 2 (Risk Engine และการเตรียมข้อมูลให้ AI)**
+โครงตามเอกสาร *Autonomous AI Trading Agent System* (v1.0) ครอบคลุม **Sprint 1 (Core MCP & Local Execution)**, **Sprint 2 (Risk Engine และการเตรียมข้อมูลให้ AI)** และ **แดชบอร์ด Streamlit ของ Sprint 4**
+
+![แดชบอร์ด](docs/dashboard.png)
 
 หลักการ: **AI คิด แต่ Python เป็นคนตัดสินและกดส่งออเดอร์**
 AI เสนอได้แค่ทิศทาง จุด Entry / SL / TP และความมั่นใจ ส่วนขนาด Lot และการอนุมัติเป็นของ Risk Engine แบบ deterministic ทั้งหมด
@@ -32,7 +34,8 @@ AI เสนอได้แค่ทิศทาง จุด Entry / SL / TP �
 | `llm/prompts.py` | System prompt สำหรับเรียก API ตรง และสำหรับใช้ผ่าน MCP |
 | `journal.py` | SQLite เก็บ Kill Switch (คงอยู่หลังรีสตาร์ท), Equity ต้นวัน และทุกการตัดสินใจ (ใช้ประเมินผล forward test) |
 | `mcp_server.py` | MCP server (MCP Python SDK v2 ซึ่ง FastMCP เปลี่ยนชื่อเป็น `MCPServer`) |
-| `cli.py` | คำสั่งสำหรับผู้ดูแลระบบ: ตรวจสถานะ ดูสเปก ทดสอบสัญญาณ เปิด/ปิด Kill Switch |
+| `cli.py` | คำสั่งสำหรับผู้ดูแลระบบ: ตรวจสถานะ ดูสเปก ทดสอบสัญญาณ เปิด/ปิด Kill Switch และ `monitor` ที่ส่ง snapshot ให้แดชบอร์ด |
+| `dashboard/` | แดชบอร์ด Streamlit อ่านจาก journal อย่างเดียว ไม่แตะ MT5 (รายละเอียดด้านล่าง) |
 
 ### ด่านตรวจของ Risk Engine
 
@@ -106,6 +109,52 @@ ea-cli kill on "หยุดก่อน" / ea-cli kill off
 
 จากนั้นเลือก prompt **hourly_review** ซึ่งจะแนบข้อมูลตลาดและพอร์ตล่าสุดไปให้ AI วิเคราะห์ และให้ AI เรียก `submit_trade_signal` เอง
 
+## แดชบอร์ด (Streamlit)
+
+```
+ea-cli monitor (ทุก 30 วิ) ──► journal.sqlite3 ◄── ea-dashboard (Streamlit, 127.0.0.1:8501)
+MCP / worker ── บันทึกการตัดสินใจ ──┘                       │
+                                         Cloudflare Tunnel + Access ──► มือถือ/คอมของคุณ
+```
+
+แดชบอร์ด **อ่านจาก SQLite journal อย่างเดียว** ไม่ได้ต่อ MT5 เอง จึงไม่ทำให้ระบบเทรดช้าหรือค้าง (แยก process ตามเอกสาร หัวข้อ 5)
+
+| ส่วน | แสดงอะไร |
+|---|---|
+| แถบสถานะ | บัญชีเดโมหรือจริง, Dry run, Kill switch, ความสดของ heartbeat (เตือนถ้าไม่มี snapshot ใหม่เกิน 2 นาที) |
+| การ์ดตัวเลข | Equity (+P&L วันนี้), Balance, P&L % เทียบเพดานขาดทุนรายวัน, Portfolio heat เทียบ 3%, จำนวนโพซิชัน พร้อมสถานะ 🟢🟡🔴 |
+| Equity curve | Equity และ Balance เลือกช่วง 1D / 7D / 30D / ทั้งหมด ชี้เมาส์ดูค่าได้ และดูเป็นตารางได้ |
+| Net currency exposure | กราฟแท่งสองทาง Long/Short ต่อสกุลเงิน พร้อมเส้นเพดาน ±2% |
+| แท็บโพซิชัน | Ticket, Lot, SL/TP, P&L, % ความเสี่ยง และเตือนโพซิชันที่ไม่มี SL |
+| แท็บการตัดสินใจของ AI | กรองตามสถานะ/สัญลักษณ์, สถิติอนุมัติ/ปฏิเสธ, กราฟด่านที่ปฏิเสธบ่อย, ติ๊กแถวเพื่อดูเหตุผลของ AI และตัวเลขที่ใช้ตัดสิน |
+| แท็บควบคุม | ปุ่ม **Kill switch** (ต้องติ๊กยืนยัน) และตารางค่าเพดานความเสี่ยง **ไม่มีปุ่มปลด**: ต้องปลดที่ VPS ด้วย `ea-cli kill off` |
+
+รีเฟรชอัตโนมัติทุก 15 วินาที รองรับทั้งธีมสว่างและมืด
+
+### รัน
+
+```powershell
+pip install -e ".[mt5,dashboard]"
+ea-cli monitor --interval 30          # หน้าต่างที่ 1: ส่ง snapshot (ต้องมี MT5)
+ea-dashboard                          # หน้าต่างที่ 2: เปิด http://127.0.0.1:8501
+```
+
+ลองดูหน้าตาโดยไม่ต้องมี MT5 (ข้อมูลสมมติ):
+
+```bash
+python examples/seed_demo_journal.py data/demo.sqlite3
+echo 'journal_path = "data/demo.sqlite3"' > data/demo.toml
+ea-dashboard --config data/demo.toml
+```
+
+### เปิดดูจากมือถือแบบปลอดภัย (Cloudflare Tunnel + Access)
+
+`ea-dashboard` ฟังที่ `127.0.0.1` เท่านั้น **อย่าเปิดพอร์ต 8501 สู่อินเทอร์เน็ต** ให้ใช้ Tunnel:
+
+1. ติดตั้ง `cloudflared` บน VPS แล้วรัน `cloudflared tunnel login` และ `cloudflared tunnel create ea-dashboard`
+2. ผูกโดเมนย่อย เช่น `ea.example.com` → `http://127.0.0.1:8501`
+3. **สำคัญ:** ใน Cloudflare Zero Trust → Access → Applications ให้สร้าง Self-hosted app ครอบโดเมนนั้น แล้วอนุญาตเฉพาะอีเมลของคุณ (One-time PIN) เพราะหน้านี้มีปุ่ม Kill switch ถ้าไม่ตั้ง Access ใครมีลิงก์ก็กดได้
+
 ## รันเทสต์
 
 ```bash
@@ -113,13 +162,13 @@ pip install -e ".[dev]"
 pytest
 ```
 
-เทสต์ทั้งหมดรันได้บน Linux/Mac โดยไม่ต้องมี MT5 เพราะใช้ `tests/fakes.py` (โบรกเกอร์จำลอง) และ stub ของโมดูล MetaTrader5
+เทสต์ทั้งหมดรันได้บน Linux/Mac โดยไม่ต้องมี MT5 เพราะใช้ `tests/fakes.py` (โบรกเกอร์จำลอง) และ stub ของโมดูล MetaTrader5 ส่วนเทสต์แดชบอร์ดใช้ `streamlit.testing` (ข้ามอัตโนมัติถ้าไม่ได้ติดตั้ง Streamlit)
 
 ## งานต่อไป
 
 - **Sprint 2 (ต่อ):** เลือกผู้ให้บริการ LLM แล้วเขียนตัวเรียก API ให้ตอบตาม `SIGNAL_JSON_SCHEMA`, ตัวกรองช่วงข่าวแรงและช่วง rollover
-- **Sprint 3:** Worker ทำงานเบื้องหลังตลอด 24/7: รอบ AI ทุกชั่วโมง และรอบ deterministic ทุก 1 นาที (เลื่อน SL ไปจุดคุ้มทุน, ตรวจ Daily Loss, heartbeat แจ้งเตือนเมื่อ worker หยุด) รวมถึงกระทบยอดสถานะกับโบรกเกอร์ตอนเริ่มระบบ
-- **Sprint 4:** Dashboard ด้วย Streamlit (อ่านจาก `journal.sqlite3`) และ Cloudflare Tunnel **ต้องเปิด Cloudflare Access (ล็อกอิน)** ก่อนเปิดใช้ปุ่ม Kill Switch
+- **Sprint 3:** Worker ทำงานเบื้องหลังตลอด 24/7: รอบ AI ทุกชั่วโมง และรอบ deterministic ทุก 1 นาที (เลื่อน SL ไปจุดคุ้มทุน, ตรวจ Daily Loss, ส่ง snapshot แทน `ea-cli monitor`, แจ้งเตือนเมื่อ worker หยุด) รวมถึงกระทบยอดสถานะกับโบรกเกอร์ตอนเริ่มระบบ
+- **Sprint 4 (ต่อ):** ตั้ง Cloudflare Tunnel + Access บน VPS จริง
 
 ## ข้อควรรู้
 

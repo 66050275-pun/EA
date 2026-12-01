@@ -114,6 +114,41 @@ class TradingService:
             lines.append(f"- #{p['ticket']} {p['side']} {p['symbol']} risk {p['risk_pct']}%")
         return "\n".join(lines)
 
+    def positions_detail(self) -> list[dict[str, Any]]:
+        risk = {r["ticket"]: r for r in self.portfolio_risk()["positions"]}
+        return [
+            {
+                "ticket": p.ticket,
+                "symbol": p.symbol,
+                "side": p.side.value,
+                "volume": p.volume,
+                "price_open": p.price_open,
+                "sl": p.sl,
+                "tp": p.tp,
+                "profit": p.profit,
+                "risk_pct": risk.get(p.ticket, {}).get("risk_pct"),
+                "own": getattr(self.gw, "magic", None) == p.magic,
+            }
+            for p in self.gw.positions()
+        ]
+
+    def publish_status(self) -> dict[str, Any]:
+        """Write one status snapshot for the dashboard (heartbeat + equity curve point)."""
+        payload = {
+            "account": self.account_status(),
+            "portfolio": self.portfolio_risk(),
+            "positions": self.positions_detail(),
+            "limits": {
+                "max_heat_pct": self.risk.max_portfolio_heat_pct,
+                "max_exposure_pct": self.risk.max_currency_exposure_pct,
+                "max_daily_loss_pct": self.risk.max_daily_loss_pct,
+                "max_open_positions": self.risk.max_open_positions,
+            },
+            "watchlist": list(self.trading.watchlist),
+        }
+        self.journal.write_snapshot(payload)
+        return payload
+
     # ------------------------------------------------------------ market data
     def market_snapshot(self, symbols: Iterable[str] | None = None) -> str:
         out = []
@@ -175,7 +210,15 @@ class TradingService:
 
         decision_dict = decision.to_dict()
         self.journal.log_decision(signal.to_dict(), decision_dict, order)
+        if order is not None:
+            self._publish_quietly()
         return {"dry_run": self.trading.dry_run, "decision": decision_dict, "order": order}
+
+    def _publish_quietly(self) -> None:
+        try:
+            self.publish_status()
+        except Exception:  # the dashboard feed must never break trading
+            pass
 
     def close_position(self, ticket: int) -> dict[str, Any]:
         if self.trading.dry_run:

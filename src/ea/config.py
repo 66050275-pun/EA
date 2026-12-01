@@ -35,10 +35,19 @@ class TradingConfig:
 
 
 @dataclass(frozen=True)
+class DashboardConfig:
+    refresh_seconds: int = 15
+    stale_after_seconds: int = 120  # heartbeat older than this shows a warning
+    timezone: str = "Asia/Bangkok"
+    decisions_limit: int = 500
+
+
+@dataclass(frozen=True)
 class AppConfig:
     mt5: MT5Config = field(default_factory=MT5Config)
     trading: TradingConfig = field(default_factory=TradingConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
+    dashboard: DashboardConfig = field(default_factory=DashboardConfig)
     journal_path: str = "data/journal.sqlite3"
 
 
@@ -74,5 +83,6 @@ def load_config(path: str | Path | None) -> AppConfig:
         mt5=MT5Config(**_pick(MT5Config, mt5_data)),
         trading=TradingConfig(**_pick(TradingConfig, trading_data)),
         risk=RiskConfig(**_pick(RiskConfig, dict(data.get("risk", {})))),
+        dashboard=DashboardConfig(**_pick(DashboardConfig, dict(data.get("dashboard", {})))),
         journal_path=str(data.get("journal_path", AppConfig.journal_path)),
     )

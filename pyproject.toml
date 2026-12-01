@@ -14,11 +14,13 @@ dependencies = [
 
 [project.optional-dependencies]
 mt5 = ["MetaTrader5>=5.0.45; sys_platform == 'win32'"]
+dashboard = ["streamlit>=1.50", "pandas>=2", "altair>=5"]
 dev = ["pytest>=8"]
 
 [project.scripts]
 ea-mcp = "ea.mcp_server:main"
 ea-cli = "ea.cli:main"
+ea-dashboard = "ea.dashboard.launch:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

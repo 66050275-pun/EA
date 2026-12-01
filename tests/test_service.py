@@ -121,3 +121,34 @@ def test_config_rejects_unknown_keys(tmp_path):
     p.write_text("[risk]\nrisk_per_trade = 5\n")
     with pytest.raises(ValueError, match="unknown RiskConfig keys"):
         load_config(p)
+
+
+def test_publish_status_feeds_dashboard_and_monitor_loop(capsys):
+    from ea.cli import run_monitor
+
+    svc, gw = make_service(dry_run=False)
+    gw.add_position("XAUUSD", Side.BUY, 0.1, 2400.0, sl=2390.0)
+    snap = svc.publish_status()
+    assert snap["portfolio"]["heat_pct"] == pytest.approx(1.0)
+    assert snap["positions"][0]["risk_pct"] == pytest.approx(1.0) and snap["positions"][0]["own"]
+    latest = svc.journal.latest_snapshot()
+    assert latest["account"]["equity"] == 10_000.0 and latest["limits"]["max_heat_pct"] == 3.0
+
+    run_monitor(svc, interval=0, iterations=2)
+    assert len(svc.journal.equity_history()) == 3
+    assert "heat 1.0%" in capsys.readouterr().out
+
+    # an order also refreshes the dashboard immediately
+    svc.submit_signal(SIGNAL)
+    assert len(svc.journal.latest_snapshot()["positions"]) == 2
+
+
+def test_monitor_survives_errors(capsys):
+    from ea.cli import run_monitor
+
+    class Broken:
+        def publish_status(self):
+            raise RuntimeError("terminal disconnected")
+
+    run_monitor(Broken(), interval=0, iterations=2)
+    assert capsys.readouterr().err.count("terminal disconnected") == 2

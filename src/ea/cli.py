@@ -6,6 +6,7 @@
   ea-cli submit signal.json         run a signal through the risk engine (and send if dry_run=false)
   ea-cli kill on "reason" | off     engage / release the kill switch (release is CLI-only)
   ea-cli decisions [N]              recent journal entries
+  ea-cli monitor [--interval 30]    publish status snapshots for the dashboard (runs until Ctrl+C)
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -21,6 +23,26 @@ from ea.llm.schema import parse_signals
 
 def _print(obj: object) -> None:
     print(json.dumps(obj, indent=2, ensure_ascii=False, default=str))
+
+
+def run_monitor(service, interval: float, iterations: int | None = None) -> None:
+    """Heartbeat loop: one snapshot per interval; errors are logged and retried, never fatal."""
+    count = 0
+    last_prune = 0.0
+    while iterations is None or count < iterations:
+        started = time.monotonic()
+        try:
+            snap = service.publish_status()
+            acct = snap["account"]
+            print(f"{time.strftime('%H:%M:%S')} equity {acct['equity']:.2f} heat {snap['portfolio']['heat_pct']}%", flush=True)
+            if started - last_prune > 86_400:
+                service.journal.prune_snapshots()
+                last_prune = started
+        except Exception as exc:  # keep the heartbeat alive across MT5 hiccups
+            print(f"{time.strftime('%H:%M:%S')} snapshot failed: {exc}", file=sys.stderr, flush=True)
+        count += 1
+        if iterations is None or count < iterations:
+            time.sleep(max(0.0, interval - (time.monotonic() - started)))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -41,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
     p_kill.add_argument("reason", nargs="?", default="manual")
     p_dec = sub.add_parser("decisions")
     p_dec.add_argument("limit", nargs="?", type=int, default=10)
+    p_mon = sub.add_parser("monitor")
+    p_mon.add_argument("--interval", type=float, default=30.0, help="seconds between snapshots")
     args = parser.parse_args(argv)
 
     service, gateway = build_service(args.config)
@@ -64,6 +88,8 @@ def main(argv: list[str] | None = None) -> int:
                 print("kill switch released")
         elif args.cmd == "decisions":
             _print(service.journal.recent_decisions(args.limit))
+        elif args.cmd == "monitor":
+            run_monitor(service, args.interval)
     finally:
         gateway.shutdown()
     return 0

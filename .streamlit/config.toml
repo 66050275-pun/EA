@@ -1,0 +1,24 @@
+# Streamlit settings for `streamlit run` from the repo root (ea-dashboard passes
+# the server flags itself). Colours follow the dashboard's chart palette.
+
+[server]
+headless = true
+address = "127.0.0.1"
+port = 8501
+
+[browser]
+gatherUsageStats = false
+
+[theme.light]
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f6f6f6"
+textColor = "#191919"
+primaryColor = "#257de0"
+borderColor = "#e7e7e7"
+
+[theme.dark]
+backgroundColor = "#191919"
+secondaryBackgroundColor = "#232323"
+textColor = "#efefef"
+primaryColor = "#338ced"
+borderColor = "#303030"
