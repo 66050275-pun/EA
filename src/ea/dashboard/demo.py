@@ -37,7 +37,35 @@ _SAMPLES = [
 ]
 
 
-def _payload(balance: float, equity: float, day_start: float, heat: float, live: bool) -> dict:
+def _calendar_events(now: datetime) -> list[dict]:
+    def ev(uid, minutes, cur, title, impact, forecast=None, previous=None, actual=None, effect=None,
+           known=True, blackout=False):
+        return {"uid": f"mt5:{uid}", "source": "mt5", "time_utc": (now + timedelta(minutes=minutes)).isoformat(),
+                "currency": cur, "title": title, "impact": impact, "forecast": forecast, "previous": previous,
+                "actual": actual, "time_known": known, "effect": effect, "blackout": blackout}
+
+    today = datetime.combine(now.date(), datetime.min.time(), timezone.utc)
+    return [
+        ev(1, -60, "EUR", "CPI y/y", "high", "2.2%", "2.0%", "2.4%", "negative"),
+        ev(2, 20, "USD", "Nonfarm Payrolls", "high", "180K", "150K", blackout=True),
+        ev(3, 20, "USD", "Unemployment Rate", "high", "4.1%", "4.1%", blackout=True),
+        ev(4, 180, "USD", "ISM Services PMI", "medium", "52.1", "51.8"),
+        {**ev(5, 0, "JPY", "BoJ Policy Rate", "high", "-0.10%", "-0.10%", known=False),
+         "time_utc": today.isoformat()},
+        ev(6, 60 * 20, "GBP", "GDP m/m", "medium", "0.1%", "-0.1%"),
+    ]
+
+
+def _calendar_status(now: datetime, live: bool) -> dict:
+    blackouts = []
+    if live:
+        blackouts = [{"currency": "USD", "until_utc": (now + timedelta(minutes=50)).isoformat(),
+                      "event_title": "Nonfarm Payrolls", "event_time_utc": (now + timedelta(minutes=20)).isoformat()}]
+    return {"status": "ok_mt5", "source": "mt5", "blackouts": blackouts}
+
+
+def _payload(balance: float, equity: float, day_start: float, heat: float, live: bool,
+             now: datetime | None = None) -> dict:
     return {
         "account": {
             "login": 1, "is_demo": True, "currency": "USD", "balance": round(balance, 2),
@@ -53,6 +81,7 @@ def _payload(balance: float, equity: float, day_start: float, heat: float, live:
         "positions": copy.deepcopy(_POSITIONS) if live else [],
         "limits": dict(_LIMITS),
         "watchlist": ["EURUSD", "GBPUSD", "XAUUSD", "US30", "BTCUSD"],
+        "calendar": _calendar_status(now or datetime.now(timezone.utc), live),
     }
 
 
@@ -68,10 +97,13 @@ def seed(journal: Journal, now: datetime | None = None, days: int = 10) -> None:
         equity = balance + 60 * math.sin(i / 37) + rng.uniform(-12, 12)
         live = t + timedelta(minutes=10) > now
         heat = 1.98 if live else round(rng.uniform(0, 3), 2)
-        journal.write_snapshot(_payload(balance, equity, 10_000 + drift * 0.98, heat, live),
+        journal.write_snapshot(_payload(balance, equity, 10_000 + drift * 0.98, heat, live, now),
                                ts=t.isoformat(timespec="seconds"))
         t += timedelta(minutes=10)
         i += 1
+
+    journal.set_json("calendar_latest", {"generated_utc": now.isoformat(), "status": "ok_mt5", "source": "mt5",
+                                         "events": _calendar_events(now)})
 
     for k in range(60):
         sym, act, conf, status, rej, vol, rr, why = _SAMPLES[k % len(_SAMPLES)]
@@ -88,6 +120,13 @@ def seed(journal: Journal, now: datetime | None = None, days: int = 10) -> None:
             {"ok": True, "ticket": 5000 + k} if status == "APPROVED" else None,
             ts=(now - timedelta(hours=60 - k)).isoformat(timespec="seconds"),
         )
+    journal.log_decision(
+        {"action": "PRE_NEWS_BE", "symbol": "EURUSD", "ticket": 5101, "event": "Nonfarm Payrolls",
+         "rationale": "move SL to break-even 1.0982 before news"},
+        {"status": "DRY_RUN", "symbol": "EURUSD", "rejections": []},
+        None,
+        ts=(now - timedelta(minutes=1)).isoformat(timespec="seconds"),
+    )
 
 
 def tick(journal: Journal, min_interval_s: float = 20.0, now: datetime | None = None) -> bool:

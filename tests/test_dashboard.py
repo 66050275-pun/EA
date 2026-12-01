@@ -142,4 +142,75 @@ def test_demo_tick_appends_fresh_snapshot():
     assert demo.tick(j, now=datetime(2026, 12, 1, 0, 1, tzinfo=timezone.utc))
     assert not demo.tick(j, now=datetime(2026, 12, 1, 0, 1, 5, tzinfo=timezone.utc))  # too soon
     assert len(j.equity_history()) == n + 1
-    assert len(j.recent_decisions(100)) == 60
+    decisions = j.recent_decisions(100)
+    assert len(decisions) == 61  # 60 hourly AI decisions + 1 pre-news action
+    assert decisions[0]["signal"]["action"] == "PRE_NEWS_BE"
+    assert j.get_json("calendar_latest")["events"]
+
+
+# ---------------------------------------------------------------- news tab (economic calendar)
+def _cal_events(now):
+    def e(uid, minutes, cur, title, impact, actual=None, forecast=None, known=True, blackout=False):
+        return {"uid": uid, "source": "mt5", "time_utc": (now + timedelta(minutes=minutes)).isoformat(),
+                "currency": cur, "title": title, "impact": impact, "forecast": forecast, "previous": None,
+                "actual": actual, "time_known": known, "effect": None, "blackout": blackout}
+    return [
+        e("1", -60, "EUR", "CPI y/y", "high", actual="2.4%", forecast="2.2%"),
+        e("2", 20, "USD", "Nonfarm Payrolls", "high", forecast="180K", blackout=True),
+        e("3", 180, "USD", "ISM Services PMI", "medium", forecast="52.1"),
+        e("4", 300, "GBP", "Construction PMI", "low"),
+    ]
+
+
+def test_calendar_frame_neutral_wording_and_blackout_flag():
+    now = datetime(2026, 12, 4, 13, 10, tzinfo=timezone.utc)
+    df = D.calendar_frame(_cal_events(now), "Asia/Bangkok", ["high", "medium"])
+    assert list(df["currency"]) == ["EUR", "USD", "USD"]  # low filtered out, time order
+    assert df.loc[0, "vs_forecast"] == "สูงกว่าค่าคาด"
+    assert df.loc[1, "in_blackout"] and df.loc[1, "title"].startswith("🚫 ")
+    assert not df.loc[2, "in_blackout"]
+    assert str(df.loc[1, "time"]) == "2026-12-04 20:30:00"
+    assert D.calendar_frame([], "Asia/Bangkok", ["high"]).empty
+
+
+def _markdown_text(at):
+    return " ".join(m.value for m in at.markdown)
+
+
+def test_page_shows_news_tab_and_blackout_badge(app):
+    now = datetime.now(timezone.utc)
+    payload = snapshot()
+    payload["calendar"] = {"status": "ok_mt5", "source": "mt5", "blackouts": [
+        {"currency": "USD", "until_utc": (now + timedelta(minutes=50)).isoformat(),
+         "event_title": "Nonfarm Payrolls", "event_time_utc": (now + timedelta(minutes=20)).isoformat()}]}
+    app.write_snapshot(payload)
+    app.set_json("calendar_latest", {"status": "ok_mt5", "source": "mt5", "generated_utc": now.isoformat(),
+                                     "events": _cal_events(now)})
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    assert not at.exception
+    assert "ข่าว" in [t.label for t in at.tabs]
+    text = _markdown_text(at)
+    assert "ปฏิทิน: MT5" in text and "ช่วงห้าม: USD ถึง" in text
+
+
+def test_page_without_calendar_data_still_renders(app):
+    app.write_snapshot(snapshot())  # old-style snapshot without "calendar"
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    assert not at.exception
+    assert any("ยังไม่มีข้อมูลปฏิทินข่าว" in i.value for i in at.info)
+
+
+def test_demo_mode_has_calendar():
+    entry = str(Path(__file__).resolve().parents[1] / "streamlit_app.py")
+    at = AppTest.from_file(entry, default_timeout=30).run()
+    assert not at.exception
+    assert "ช่วงห้าม: USD ถึง" in _markdown_text(at)
+
+
+def test_calendar_frame_untimed_event_shows_date_at_midnight_not_a_fake_time():
+    evs = [{"uid": "1", "source": "mt5", "time_utc": "2026-12-04T00:00:00+00:00", "currency": "JPY",
+            "title": "BoJ Policy Rate", "impact": "high", "forecast": None, "previous": None, "actual": None,
+            "time_known": False, "effect": None, "blackout": False}]
+    df = D.calendar_frame(evs, "Asia/Bangkok", ["high"])
+    assert str(df.loc[0, "time"]) == "2026-12-04 00:00:00"
+    assert df.loc[0, "title"] == "BoJ Policy Rate (ไม่ทราบเวลา)"

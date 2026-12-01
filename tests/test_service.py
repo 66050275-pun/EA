@@ -244,3 +244,10 @@ def test_service_without_calendar_is_unchanged():
     assert "Economic calendar" not in svc.market_snapshot(["EURUSD"])
     assert svc.submit_signal(SIGNAL)["decision"]["status"] == "APPROVED"
     assert svc.publish_status()["calendar"]["status"] == "disabled"
+
+
+def test_calendar_latest_marks_events_causing_blackout():
+    svc, _ = cal_service([news_event("mt5:1", 20), news_event("mt5:2", 180, title="ISM")])
+    svc.publish_status()
+    flags = {e["uid"]: e["blackout"] for e in svc.journal.get_json("calendar_latest")["events"]}
+    assert flags == {"mt5:1": True, "mt5:2": False}

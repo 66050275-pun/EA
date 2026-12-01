@@ -95,6 +95,18 @@ def render_header(snap: dict | None, kill: dict | None, age: float | None) -> No
                     st.badge("Dry run (ไม่ส่งออเดอร์)", icon=":material/visibility:", color="gray")
                 else:
                     st.badge("ส่งออเดอร์จริง", icon=":material/bolt:", color="orange")
+            cal = (snap or {}).get("calendar")
+            if cal:
+                status = cal.get("status")
+                if status == "ok_mt5":
+                    st.badge("ปฏิทิน: MT5", icon=":material/event:", color="green")
+                elif status == "fallback_forexfactory":
+                    st.badge("ปฏิทิน: สำรอง FF", icon=":material/event:", color="orange")
+                elif status == "unavailable":
+                    st.badge("ไม่มีปฏิทิน", icon=":material/event_busy:", color="red")
+                for b in cal.get("blackouts", []):
+                    st.badge(f"ช่วงห้าม: {b['currency']} ถึง {local_time(b['until_utc'])}",
+                             icon=":material/do_not_disturb_on:", color="orange")
             if kill:
                 st.badge("Kill switch เปิดอยู่", icon=":material/block:", color="red")
             else:
@@ -209,6 +221,39 @@ def render_positions(snap: dict | None) -> None:
     if not naked.empty:
         st.error(f"โพซิชันไม่มี SL: {', '.join(map(str, naked['ticket']))} · ระบบจะไม่เปิดออเดอร์ใหม่จนกว่าจะตั้ง SL",
                  icon=":material/warning:")
+
+
+def render_news() -> None:
+    latest = JOURNAL.get_json("calendar_latest")
+    if not latest or not latest.get("events"):
+        st.info("ยังไม่มีข้อมูลปฏิทินข่าว · ต้องรัน `ea-cli monitor` และติดตั้ง Service ปฏิทินใน MT5 ตามคู่มือ",
+                icon=":material/info:")
+        return
+    source = {"mt5": "MT5", "forexfactory": "ForexFactory (สำรอง)"}.get(latest.get("source"), "ไม่มี")
+    st.caption(f"แหล่งข้อมูล: {source} · อัปเดต {local_time(latest.get('generated_utc'))} · "
+               "🚫 = ข่าวที่ทำให้ห้ามเปิดไม้ใหม่อยู่ตอนนี้ · แสดง 12 ชม. ที่ผ่านมาถึง 48 ชม. ข้างหน้า")
+    impacts = st.multiselect("ระดับข่าว", ["high", "medium", "low"], default=["high", "medium"], key="news_impacts",
+                             format_func=lambda x: {"high": "High", "medium": "Medium", "low": "Low"}[x])
+    df = D.calendar_frame(latest["events"], DCFG.timezone, impacts)
+    if df.empty:
+        st.caption("ไม่มีข่าวตามตัวกรองนี้")
+        return
+    st.dataframe(
+        df.drop(columns=["in_blackout"]),
+        hide_index=True,
+        width="stretch",
+        placeholder="–",
+        column_config={
+            "time": st.column_config.DatetimeColumn("เวลา", format="ddd DD MMM HH:mm"),
+            "currency": "สกุลเงิน",
+            "impact": "ระดับ",
+            "title": "ข่าว",
+            "actual": "ค่าจริง",
+            "forecast": "ค่าคาด",
+            "previous": "ค่าก่อน",
+            "vs_forecast": "เทียบค่าคาด",
+        },
+    )
 
 
 def render_decisions() -> None:
@@ -339,7 +384,10 @@ def live_page() -> None:
                 icon=":material/info:")
     render_charts(snap)
 
-    t_pos, t_dec, t_ctl = st.tabs(["โพซิชัน", "การตัดสินใจของ AI", "ควบคุม"], key="main_tabs", on_change="rerun")
+    t_pos, t_news, t_dec, t_ctl = st.tabs(["โพซิชัน", "ข่าว", "การตัดสินใจของ AI", "ควบคุม"], key="main_tabs",
+                                          on_change="rerun")
+    with t_news:
+        render_news()
     with t_pos:
         render_positions(snap)
     with t_dec:

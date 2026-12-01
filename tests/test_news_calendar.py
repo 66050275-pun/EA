@@ -177,3 +177,13 @@ def test_context_text_when_unavailable():
                                  ("-0.1%", -0.1), ("<0.1%", 0.1), ("52.1", 52.1), ("n/a", None), (None, None)])
 def test_parse_number(s, v):
     assert parse_number(s) == (pytest.approx(v) if v is not None else None)
+
+
+def test_is_blocking_matches_blackout_rules():
+    svc = service()
+    nfp, med = ev("1", T), ev("2", T, impact="medium")
+    assert svc.is_blocking(nfp, T - timedelta(minutes=30)) and not svc.is_blocking(nfp, T + timedelta(minutes=30))
+    assert not svc.is_blocking(med, T)
+    untimed = ev("3", datetime(2026, 12, 4, tzinfo=UTC), known=False)
+    assert not svc.is_blocking(untimed, T)
+    assert service(untimed_event_policy="block_day").is_blocking(untimed, T)

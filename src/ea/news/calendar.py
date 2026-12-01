@@ -26,7 +26,7 @@ def parse_number(s: str | None) -> float | None:
     return value * _MULTIPLIERS.get(m.group(2).upper(), 1.0)
 
 
-def _vs_forecast(actual: str | None, forecast: str | None) -> str | None:
+def vs_forecast(actual: str | None, forecast: str | None) -> str | None:
     a, f = parse_number(actual), parse_number(forecast)
     if a is None or f is None:
         return None
@@ -68,25 +68,27 @@ class CalendarService:
         return snap.status == "unavailable" and self.cfg.calendar_unavailable_policy == "block"
 
     # ---------------------------------------------------------------- blackouts
+    def is_blocking(self, e: CalendarEvent, now: datetime) -> bool:
+        """Does this event put its currency in a no-new-trade window right now?"""
+        if e.impact not in self.cfg.blackout_impacts:
+            return False
+        if e.time_known:
+            before = timedelta(minutes=self.cfg.blackout_before_min)
+            after = timedelta(minutes=self.cfg.blackout_after_min)
+            return e.time_utc - before <= now < e.time_utc + after
+        return self.cfg.untimed_event_policy == "block_day" and e.time_utc.date() == now.date()
+
     def blackouts(self, snap: CalendarSnapshot, now: datetime, currencies: Iterable[str]) -> dict[str, Blackout]:
         wanted = set(currencies)
-        before = timedelta(minutes=self.cfg.blackout_before_min)
-        after = timedelta(minutes=self.cfg.blackout_after_min)
         out: dict[str, Blackout] = {}
         for e in snap.events:
-            if e.impact not in self.cfg.blackout_impacts or e.currency not in wanted:
+            if e.currency not in wanted or not self.is_blocking(e, now):
                 continue
             if e.time_known:
-                if not (e.time_utc - before <= now < e.time_utc + after):
-                    continue
-                b = Blackout(e.currency, e.time_utc + after, e.title, e.time_utc)
-            elif self.cfg.untimed_event_policy == "block_day":
-                if e.time_utc.date() != now.date():
-                    continue
+                b = Blackout(e.currency, e.time_utc + timedelta(minutes=self.cfg.blackout_after_min), e.title, e.time_utc)
+            else:
                 day_end = datetime.combine(e.time_utc.date() + timedelta(days=1), datetime.min.time(), timezone.utc)
                 b = Blackout(e.currency, day_end, e.title, None)
-            else:
-                continue
             current = out.get(e.currency)
             if current is None or b.until_utc > current.until_utc:
                 out[e.currency] = b
@@ -147,7 +149,7 @@ class CalendarService:
         released = []
         for e in shown:
             if e.time_known and e.actual and since <= e.time_utc < now:
-                notes = [n for n in (_vs_forecast(e.actual, e.forecast),) if n]
+                notes = [n for n in (vs_forecast(e.actual, e.forecast),) if n]
                 if e.effect:
                     notes.append(f"MT5: {e.effect} for {e.currency}")
                 extra = f" f={e.forecast}" if e.forecast else ""

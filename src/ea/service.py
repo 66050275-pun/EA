@@ -117,7 +117,7 @@ class TradingService:
         wanted = self.watchlist_currencies()
         lo, hi = now - timedelta(hours=12), now + timedelta(hours=48)
         return [
-            e.to_dict()
+            {**e.to_dict(), "blackout": self.calendar.is_blocking(e, now)}
             for e in sorted(snap.events, key=lambda e: e.time_utc)
             if e.currency in wanted and lo <= e.time_utc <= hi
         ]

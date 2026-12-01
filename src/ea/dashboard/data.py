@@ -3,11 +3,14 @@ so they are testable without Streamlit."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pandas as pd
+
+from ea.news.calendar import vs_forecast
 
 RANGES: dict[str, timedelta | None] = {
     "1D": timedelta(days=1),
@@ -132,3 +135,40 @@ def rejection_counts(decisions: pd.DataFrame) -> pd.DataFrame:
 def positions_frame(positions: list[dict[str, Any]]) -> pd.DataFrame:
     cols = ["ticket", "symbol", "side", "volume", "price_open", "sl", "tp", "profit", "risk_pct", "own"]
     return pd.DataFrame(positions, columns=cols)
+
+
+_VS_FORECAST_TH = {"above forecast": "สูงกว่าค่าคาด", "below forecast": "ต่ำกว่าค่าคาด", "in line": "ตรงค่าคาด"}
+CALENDAR_COLUMNS = ["time", "currency", "impact", "title", "actual", "forecast", "previous", "vs_forecast", "in_blackout"]
+
+
+def calendar_frame(events: list[dict[str, Any]], tz: str, impacts: Iterable[str]) -> pd.DataFrame:
+    """Economic calendar rows for the news tab (blackout rows get a 🚫 marker, not just a colour)."""
+    keep = set(impacts)
+    rows = []
+    for e in events:
+        if e.get("impact") not in keep:
+            continue
+        blocking = bool(e.get("blackout"))
+        title = e["title"] if e.get("time_known", True) else f"{e['title']} (ไม่ทราบเวลา)"
+        rows.append(
+            {
+                "time": e["time_utc"],
+                "currency": e["currency"],
+                "impact": str(e["impact"]).capitalize(),
+                "title": f"🚫 {title}" if blocking else title,
+                "actual": e.get("actual"),
+                "forecast": e.get("forecast"),
+                "previous": e.get("previous"),
+                "vs_forecast": _VS_FORECAST_TH.get(vs_forecast(e.get("actual"), e.get("forecast")) or "", ""),
+                "in_blackout": blocking,
+                "_untimed": not e.get("time_known", True),
+            }
+        )
+    df = pd.DataFrame(rows, columns=[*CALENDAR_COLUMNS, "_untimed"])
+    if not df.empty:
+        utc = pd.to_datetime(df["time"], utc=True, format="ISO8601")
+        local = utc.dt.tz_convert(tz).dt.tz_localize(None)
+        # an untimed event has only a (UTC) date: show that date at 00:00, not a converted fake time
+        df["time"] = local.where(~df["_untimed"].astype(bool), utc.dt.tz_localize(None).dt.normalize())
+        df = df.sort_values("time").reset_index(drop=True)
+    return df.drop(columns=["_untimed"])
