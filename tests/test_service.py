@@ -1,0 +1,123 @@
+import asyncio
+
+import pytest
+
+from ea.config import TradingConfig, load_config
+from ea.journal import Journal
+from ea.mcp_server import build_server
+from ea.models import Action, Side, TradeSignal
+from ea.risk.engine import RiskConfig
+from ea.service import TradingService
+from fakes import FakeGateway
+
+SIGNAL = TradeSignal("EURUSD", Action.BUY, 1.10000, 1.09800, 1.10400, 7, "test")
+
+
+def make_service(dry_run: bool = True, gw: FakeGateway | None = None) -> tuple[TradingService, FakeGateway]:
+    gw = gw or FakeGateway()
+    trading = TradingConfig(watchlist=("EURUSD", "GBPUSD", "XAUUSD"), dry_run=dry_run)
+    return TradingService(gw, RiskConfig(), trading, Journal(":memory:")), gw
+
+
+def test_dry_run_evaluates_and_journals_without_sending():
+    svc, gw = make_service(dry_run=True)
+    out = svc.submit_signal(SIGNAL)
+    assert out["decision"]["status"] == "APPROVED"
+    assert out["order"] is None and gw.sent == []
+    assert svc.journal.recent_decisions()[0]["status"] == "APPROVED"
+
+
+def test_live_mode_sends_engine_sized_order():
+    svc, gw = make_service(dry_run=False)
+    out = svc.submit_signal(SIGNAL)
+    assert out["order"]["ok"]
+    sent = gw.sent[0]
+    assert (sent.side, sent.volume, sent.sl, sent.tp) == (Side.BUY, 0.5, 1.098, 1.104)
+    # the new position now counts towards portfolio risk
+    assert svc.portfolio_risk()["heat_pct"] == pytest.approx(1.0)
+    # and a second EURUSD idea is blocked as a duplicate
+    assert svc.submit_signal(SIGNAL)["decision"]["status"] == "REJECTED"
+
+
+def test_symbol_outside_watchlist_is_rejected():
+    svc, _ = make_service()
+    out = svc.submit_signal(TradeSignal("US30", Action.BUY, 44002, 43900, 44300, 8))
+    assert out["decision"]["rejections"][0]["code"] == "WATCHLIST"
+
+
+def test_daily_loss_engages_persistent_kill_switch():
+    svc, gw = make_service(dry_run=False)
+    svc.account_status()  # anchors day-start equity at 10,000
+    gw.set_equity(9_650.0)
+    first = svc.submit_signal(SIGNAL)
+    assert first["decision"]["rejections"][0]["code"] == "DAILY_LOSS"
+    assert svc.journal.kill_switch() is not None
+    gw.set_equity(10_000.0)  # even after recovery, a human must release it
+    assert svc.submit_signal(SIGNAL)["decision"]["rejections"][0]["code"] == "KILL_SWITCH"
+    svc.release_kill_switch()
+    assert svc.submit_signal(SIGNAL)["decision"]["status"] == "APPROVED"
+
+
+def test_snapshot_and_summary_text():
+    svc, gw = make_service()
+    gw.add_position("XAUUSD", Side.BUY, 0.1, 2400.0, sl=2390.0)
+    snap = svc.market_snapshot()
+    assert "## EURUSD M5" in snap and "## XAUUSD M5" in snap and "live bid" in snap
+    assert "heat 1.0%" in svc.portfolio_summary()
+
+
+def test_close_refused_in_dry_run():
+    svc, gw = make_service(dry_run=True)
+    pos = gw.add_position("EURUSD", Side.BUY, 0.1, 1.1, sl=1.098)
+    assert not svc.close_position(pos.ticket)["ok"]
+    assert gw.positions()
+
+
+def test_mcp_server_exposes_no_sizing_or_release_tool():
+    svc, _ = make_service()
+    server = build_server(svc)
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+    assert set(tools) == {
+        "get_account_status",
+        "get_market_snapshot",
+        "get_portfolio_risk",
+        "submit_trade_signal",
+        "close_position",
+        "engage_kill_switch",
+        "get_recent_decisions",
+    }
+    params = set(tools["submit_trade_signal"].input_schema["properties"])
+    assert not params & {"volume", "lot", "lots", "size"}
+    assert not any("release" in name for name in tools)
+
+
+def test_mcp_submit_round_trip():
+    svc, _ = make_service()
+    server = build_server(svc)
+    result = asyncio.run(
+        server.call_tool(
+            "submit_trade_signal",
+            {"symbol": "EURUSD", "action": "BUY", "confidence": 7, "rationale": "t",
+             "entry": 1.1, "stop_loss": 1.098, "take_profit": 1.104},
+        )
+    )
+    assert not result.is_error
+    assert result.structured_content["decision"]["status"] == "APPROVED"
+    assert result.structured_content["decision"]["volume"] == 0.5
+    assert result.structured_content["decision"]["risk_amount"] == 100.0
+
+
+def test_example_config_loads(monkeypatch):
+    monkeypatch.setenv("MT5_LOGIN", "123")
+    cfg = load_config("config/settings.example.toml")
+    assert cfg.mt5.login == 123 and cfg.mt5.allow_live is False
+    assert cfg.trading.dry_run is True and "XAUUSD" in cfg.trading.watchlist
+    assert cfg.risk.max_portfolio_heat_pct == 3.0
+    assert cfg.risk.exposure_overrides["US30"] == [["US30", 1], ["USD", -1]]
+
+
+def test_config_rejects_unknown_keys(tmp_path):
+    p = tmp_path / "bad.toml"
+    p.write_text("[risk]\nrisk_per_trade = 5\n")
+    with pytest.raises(ValueError, match="unknown RiskConfig keys"):
+        load_config(p)

@@ -1,0 +1,44 @@
+# Copy to config/settings.toml and edit.
+# Credentials are NOT stored here: set MT5_LOGIN, MT5_PASSWORD, MT5_SERVER as
+# environment variables, or leave them unset to use the account already logged
+# in to the running terminal.
+
+journal_path = "data/journal.sqlite3"
+
+[mt5]
+# terminal_path = 'C:\Program Files\MetaTrader 5\terminal64.exe'
+magic = 26120101            # tags this EA's orders; close/modify only touch these
+deviation_points = 20       # max slippage for market orders
+allow_live = false          # orders are refused on a non-demo account while false
+
+[trading]
+# Use your broker's exact symbol names (some add suffixes, e.g. "EURUSDm").
+watchlist = ["EURUSD", "GBPUSD", "XAUUSD", "US30", "BTCUSD"]
+dry_run = true              # evaluate and journal only; set false to send orders
+timeframe = "M5"
+snapshot_bars = 288         # bars used for indicators/swings (24h of M5)
+raw_bars = 36               # raw bars shown to the LLM (3h of M5)
+correlation_timeframe = "H1"
+correlation_bars = 200
+
+[risk]
+risk_per_trade_pct = 1.0
+max_portfolio_heat_pct = 3.0
+max_currency_exposure_pct = 2.0
+max_daily_loss_pct = 3.0     # breach engages the kill switch until released by CLI
+min_reward_risk = 1.5
+min_confidence = 6
+max_open_positions = 3
+one_position_per_symbol = true
+max_spread_to_stop_ratio = 0.2
+max_entry_deviation_atr = 0.5
+min_stop_atr = 0.5
+max_stop_atr = 6.0
+correlation_threshold = 0.8
+max_correlated_risk_pct = 2.0
+commission_per_lot = 0.0     # round-trip commission per 1.0 lot, account currency
+
+# Symbols whose base and profit currency are equal (indices, some CFDs) count as
+# their own asset by default. Override to map them onto currencies explicitly.
+[risk.exposure_overrides]
+US30 = [["US30", 1], ["USD", -1]]
