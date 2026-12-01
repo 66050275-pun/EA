@@ -1,0 +1,6 @@
+[
+ {"title": "Nonfarm Payrolls", "country": "USD", "date": "2026-12-04T08:30:00-05:00", "impact": "High", "forecast": "180K", "previous": "150K"},
+ {"title": "BOJ Policy Rate", "country": "JPY", "date": "2026-12-04T00:00:00-05:00", "impact": "High", "forecast": "-0.10%", "previous": "-0.10%"},
+ {"title": "ECB President Lagarde Speaks (Tentative)", "country": "EUR", "date": "2026-12-04T10:00:00-05:00", "impact": "High", "forecast": "", "previous": ""},
+ {"title": "ISM Services PMI", "country": "USD", "date": "2026-12-04T10:00:00-05:00", "impact": "Medium", "forecast": "52.1", "previous": "51.8"}
+]
