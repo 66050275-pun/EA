@@ -1,6 +1,6 @@
 # ออกแบบ: ตัวกรองข่าวเศรษฐกิจ (Economic Calendar) สำหรับ EA บน MT5
 
-สถานะ: รอผู้ใช้อนุมัติ · 2026-12-01
+สถานะ: อนุมัติแล้ว · 2026-12-01 (ผู้ใช้ปรับเวลาจัดการไม้ก่อนข่าวเป็น 10 นาที)
 
 ## 1. เจตนาและเหตุผล
 
@@ -21,7 +21,7 @@ breaking news (เฟส 2) ต้องใช้ LLM ผ่าน Custom Endpoi
 **เป้าหมาย**
 1. ดึงปฏิทินข่าวเศรษฐกิจจาก 2 แหล่ง: **A = ปฏิทินในตัว MT5 (หลัก)** และ **B = feed JSON ของ ForexFactory (สำรอง)**
 2. ด่านใหม่ใน Risk Engine ชื่อ `NEWS_BLACKOUT`: ห้ามเปิดไม้ใหม่ของสัญลักษณ์ที่โดนข่าว High ในช่วง [เวลาข่าว − 30 นาที, เวลาข่าว + 30 นาที]
-3. **ตัวจัดการไม้ก่อนข่าว**: 5 นาทีก่อนข่าว High ทำกับไม้ของ EA เองที่โดนข่าวดังนี้
+3. **ตัวจัดการไม้ก่อนข่าว**: 10 นาทีก่อนข่าว High ทำกับไม้ของ EA เองที่โดนข่าวดังนี้
    - ไม้ที่ "กำไรแล้ว" → เลื่อน SL ไปที่จุดคุ้มทุน (BE)
    - ไม้ที่ "ยังไม่กำไร" → ทำตาม config `pre_news_losing_action`: `close` (ค่าเริ่มต้น) หรือ `keep`
 4. ส่งข้อมูลข่าวให้ AI ตัวเทรด โดยต่อท้าย `market_snapshot` และ prompt `hourly_review`
@@ -147,7 +147,7 @@ class CalendarEvent:
 
 - เรียกจากลูป `ea-cli monitor` ทุกรอบ (ทุก 30 วินาที) เพราะเป็น process เดียวที่ต่อ MT5 และทำงานต่อเนื่องในตอนนี้
   - Sprint 3 จะย้ายไปอยู่ใน worker
-- สำหรับข่าวระดับใน `blackout_impacts` **ที่มีเวลาแน่นอน** และ `t − pre_news_action_min ≤ now < t` (ค่าเริ่มต้น 5 นาที) ให้วนดูไม้ที่ **magic ตรงกับ EA** และ leg ตรงสกุลเงินข่าว
+- สำหรับข่าวระดับใน `blackout_impacts` **ที่มีเวลาแน่นอน** และ `t − pre_news_action_min ≤ now < t` (ค่าเริ่มต้น 10 นาที ตามที่ผู้ใช้กำหนด) ให้วนดูไม้ที่ **magic ตรงกับ EA** และ leg ตรงสกุลเงินข่าว
   - **ไม้ที่ SL อยู่ที่ BE หรือดีกว่าอยู่แล้ว → ไม่แตะเลย** ไม่ว่ากำไรหรือไม่ (ความเสี่ยงเป็น 0 แล้ว ตามที่ตกลงกันว่า "ไม้ที่ถึงจุดคุ้มทุนแล้วปล่อยวิ่งต่อ")
   - **ตัดสินว่า "กำไรแล้ว":** ราคาปิดปัจจุบัน (BUY ดู Bid, SELL ดู Ask) ห่างจากราคาเปิดไปทางกำไร **มากกว่า** `(stops_level × point) + spread` → เลื่อน SL ไปที่ราคาเปิด (BE) ผ่าน `gateway.modify_position`
   - **ไม้ที่ไม่ผ่านเงื่อนไข "กำไรแล้ว":** ถ้า `pre_news_losing_action = "close"` ให้ `gateway.close_position` ถ้าเป็น `"keep"` ไม่ทำอะไร
@@ -194,7 +194,7 @@ calendar_unavailable_policy = "block"   # block | allow
 blackout_impacts = ["high"]
 blackout_before_min = 30
 blackout_after_min = 30
-pre_news_action_min = 5
+pre_news_action_min = 10
 pre_news_losing_action = "close"        # close | keep
 untimed_event_policy = "inform"         # inform | block_day
 context_impacts = ["high", "medium"]
