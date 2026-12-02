@@ -93,8 +93,13 @@ class FakeLLM:
 
 
 class OpenWatch(MarketWatch):
+    """Markets known to be open (prices already seen moving)."""
+
     def is_open(self, symbol, now, stale_minutes):
         return True
+
+    def warming_up(self, now, stale_minutes):
+        return False
 
 
 def make(llm=None, gw=None, calendar=None, cfg=None, watch=None, key=True, clock=NOW):
@@ -446,3 +451,76 @@ def test_build_ai_worker_with_key_uses_relay(monkeypatch):
     w, svc, gw, _ = make()
     worker = build_ai_worker(AppConfig(), svc)
     assert isinstance(worker.llm, AnthropicLLM) and worker.api_key_present
+
+
+# ---------------------------------------------------------------- final review fixes
+def test_truncation_records_stop_reason_and_fallback_flag():
+    w, svc, gw, llm = make(llm=FakeLLM(result(GOOD[:60], stop_reason="max_tokens")))
+    res = cycle(w)
+    assert res.stop_reason == "max_tokens" and res.fallback_used is False
+    metrics = svc.journal.recent_decisions()[0]["decision"]["metrics"]
+    assert metrics["stop_reason"] == "max_tokens" and metrics["fallback_used"] is False
+    assert svc.journal.get_json("ai_cycle_latest")["stop_reason"] == "max_tokens"
+
+
+def test_valid_empty_answer_is_ok_not_failed():
+    w, svc, gw, llm = make(llm=FakeLLM(result('{"signals": []}')))
+    res = cycle(w)
+    assert (res.status, res.reason) == ("OK", "0 signals, 0 approved")
+
+
+def test_failed_reason_includes_http_status():
+    class InternalServerError(Exception):
+        status_code = 524
+
+    w, svc, gw, llm = make(llm=FakeLLM(InternalServerError("timeout at edge")))
+    assert cycle(w).reason == "InternalServerError (HTTP 524)"
+
+
+def test_restart_mid_hour_warms_up_instead_of_skipping_as_market_closed():
+    gw = FakeGateway()
+    bid = {"EURUSD": TICKS["EURUSD"].bid}
+
+    def moving_tick(symbol):
+        t = TICKS[symbol]
+        if symbol == "EURUSD":
+            bid["EURUSD"] += 0.00001
+            return replace(t, bid=bid["EURUSD"], ask=bid["EURUSD"] + 0.00002)
+        return t
+
+    gw.tick = moving_tick
+    w, svc, _, llm = make(gw=gw, watch=MarketWatch())  # real watch: fresh process
+    assert w.tick(at(10, 20)) is None  # warming up: hour not consumed
+    assert svc.journal.get_json("ai_cycle_last_hour") is None
+    assert w.tick(at(10, 20, 30)) is None  # EURUSD moved -> cycle starts in the background
+    res = drain(w, at(10, 21))
+    assert res.status == "OK" and res.symbols == ("EURUSD",)  # others never moved: closed
+
+
+def test_warm_up_ends_after_stale_window_and_then_closed_means_closed():
+    w, svc, gw, llm = make(watch=MarketWatch())  # static FakeGateway ticks never move
+    assert w.tick(at(10, 20)) is None
+    assert w.tick(at(10, 25)) is None
+    res = w.tick(at(10, 30, 1))
+    assert res is not None and res.reason == "no tradeable symbols (market closed)" and llm.calls == []
+
+
+def test_missing_sdk_does_not_crash_the_worker(monkeypatch):
+    import builtins
+
+    from ea.bootstrap import build_ai_worker
+    from ea.config import AppConfig
+
+    real_import = builtins.__import__
+
+    def no_anthropic(name, *a, **kw):
+        if name == "anthropic" or name.startswith("anthropic."):
+            raise ModuleNotFoundError("No module named 'anthropic'")
+        return real_import(name, *a, **kw)
+
+    monkeypatch.setenv("MAXPLUS_API_KEY", "ccsk-test")
+    monkeypatch.setattr(builtins, "__import__", no_anthropic)
+    w, svc, gw, _ = make()
+    worker = build_ai_worker(AppConfig(), svc)
+    res = worker.prepare(NOW)
+    assert (res.status, res.reason) == ("DISABLED", 'anthropic SDK not installed: pip install -e ".[ai]"')

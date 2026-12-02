@@ -107,14 +107,42 @@ def _one(item: Any) -> TradeSignal:
     return signal
 
 
+def _extract_json(text: str) -> Any:
+    """Find the signals JSON in a reply that may carry prose or several code fences.
+
+    Tries every fenced block and the whole text, then scans for an embedded object or
+    array. Prefers an object with a "signals" key. Truncated JSON still fails."""
+    candidates = [m.group(1).strip() for m in _FENCE.finditer(text)] + [text]
+    found: list[Any] = []
+    for chunk in candidates:
+        try:
+            found.append(json.loads(chunk))
+            continue
+        except json.JSONDecodeError:
+            pass
+        decoder = json.JSONDecoder()
+        for i, ch in enumerate(chunk):
+            if ch in "{[":
+                try:
+                    obj, _ = decoder.raw_decode(chunk, i)
+                except json.JSONDecodeError:
+                    continue
+                found.append(obj)
+                break
+    for obj in found:
+        if isinstance(obj, dict) and "signals" in obj:
+            return obj
+    for obj in found:
+        if isinstance(obj, (dict, list)):
+            return obj
+    json.loads(text)  # nothing usable: raise the decoder's error for the message
+    return None
+
+
 def parse_signals(payload: str | dict[str, Any] | list[Any]) -> ParseResult:
     if isinstance(payload, str):
-        text = payload.strip()
-        fenced = _FENCE.search(text)
-        if fenced:
-            text = fenced.group(1).strip()
         try:
-            payload = json.loads(text)
+            payload = _extract_json(payload.strip())
         except json.JSONDecodeError as exc:
             return ParseResult([], [f"invalid JSON: {exc}"])
 

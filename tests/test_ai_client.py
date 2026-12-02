@@ -24,8 +24,20 @@ class Endpoint:
         self.calls = []
 
     def create(self, **kwargs):
+        raise AssertionError("must stream: a non-streaming call can hit Cloudflare's 100 s limit at the relay")
+
+    def stream(self, **kwargs):
         self.calls.append(kwargs)
-        return self.resp
+        resp = self.resp
+
+        class Ctx:
+            def __enter__(self):
+                return NS(get_final_message=lambda: resp)
+
+            def __exit__(self, *exc):
+                return False
+
+        return Ctx()
 
 
 class FakeSDK:
@@ -119,13 +131,23 @@ def test_real_sdk_sends_expected_http_request():
         def do_POST(self):  # noqa: N802
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
             seen.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
-            payload = json.dumps({
-                "id": "msg_1", "type": "message", "role": "assistant", "model": body["model"],
-                "content": [{"type": "text", "text": '{"signals": []}'}], "stop_reason": "end_turn",
-                "stop_sequence": None, "usage": {"input_tokens": 7, "output_tokens": 3},
-            }).encode()
+            assert body.get("stream") is True, "client must stream"
+            events = [
+                ("message_start", {"type": "message_start", "message": {
+                    "id": "msg_1", "type": "message", "role": "assistant", "model": body["model"], "content": [],
+                    "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 7, "output_tokens": 0}}}),
+                ("content_block_start", {"type": "content_block_start", "index": 0,
+                                         "content_block": {"type": "text", "text": ""}}),
+                ("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                         "delta": {"type": "text_delta", "text": '{"signals": []}'}}),
+                ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+                ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                                   "usage": {"output_tokens": 3}}),
+                ("message_stop", {"type": "message_stop"}),
+            ]
+            payload = "".join(f"event: {e}\ndata: {json.dumps(d)}\n\n" for e, d in events).encode()
             self.send_response(200)
-            self.send_header("content-type", "application/json")
+            self.send_header("content-type", "text/event-stream")
             self.send_header("request-id", "req_local")
             self.send_header("content-length", str(len(payload)))
             self.end_headers()
@@ -245,3 +267,17 @@ def test_ai_check_auth_error_during_feature_retries_does_not_crash():
 
     ok, lines = ai_check(AIConfig(), "ccsk-x", lambda c: Mixed(c))
     assert not ok and lines[-1] == "the relay rejected every feature combination: check the key, model and base_url"
+
+
+def test_ai_check_403_is_not_reported_as_a_bad_key():
+    class PermissionDeniedError(Exception):
+        status_code = 403
+
+    class Blocked(CheckLLM):
+        def complete(self, system, user):
+            raise PermissionDeniedError("cloudflare")
+
+    ok, lines = ai_check(AIConfig(), "ccsk-x", lambda c: Blocked(c))
+    assert not ok and "check MAXPLUS_API_KEY" not in lines[-1]
+    assert lines[-1] == ("the relay refused the request (HTTP 403): the key may lack access to this model, "
+                         "or a firewall (e.g. Cloudflare) is blocking this machine")

@@ -27,6 +27,12 @@ _EPS = 1e-9
 _REPLY_KEEP = 2000  # chars of an unparseable reply kept for diagnosis
 
 
+def _reason(exc: BaseException) -> str:
+    """Class name plus HTTP status: never the message, which may echo request details."""
+    status = getattr(exc, "status_code", None)
+    return f"{type(exc).__name__}" + (f" (HTTP {status})" if status else "")
+
+
 class MarketWatch:
     """Is a market open? MT5 tick times are broker server time, so instead of tick
     age we watch for price changes on the wall clock: open = changed recently."""
@@ -34,8 +40,17 @@ class MarketWatch:
     def __init__(self) -> None:
         self._last_seen: dict[str, tuple[float, float, datetime]] = {}
         self._last_change: dict[str, datetime] = {}
+        self.first_seen: datetime | None = None
+
+    def warming_up(self, now: datetime, stale_minutes: int) -> bool:
+        """Right after a (re)start nothing has been seen moving yet; that is not "closed"."""
+        if self._last_change:
+            return False
+        return self.first_seen is None or now - self.first_seen <= timedelta(minutes=stale_minutes)
 
     def observe(self, symbol: str, tick: Tick, now: datetime) -> None:
+        if self.first_seen is None:
+            self.first_seen = now
         key = (tick.bid, tick.ask, tick.time)
         previous = self._last_seen.get(symbol)
         if previous is not None and previous != key:
@@ -58,6 +73,8 @@ class CycleResult:
     request_id: str | None = None
     usage: dict[str, int] = field(default_factory=dict)
     errors: tuple[str, ...] = ()
+    stop_reason: str | None = None
+    fallback_used: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -82,6 +99,7 @@ class AIWorker:
         risk: RiskConfig,
         watch: MarketWatch | None = None,
         api_key_present: bool = True,
+        unavailable_reason: str | None = None,
     ):
         self.service = service
         self.llm = llm
@@ -89,6 +107,7 @@ class AIWorker:
         self.risk = risk
         self.watch = watch or MarketWatch()
         self.api_key_present = api_key_present
+        self.unavailable_reason = unavailable_reason  # e.g. SDK not installed
         self._executor: ThreadPoolExecutor | None = None
         self._pending: tuple[Prepared, Future] | None = None
 
@@ -98,6 +117,8 @@ class AIWorker:
         cfg, risk = self.cfg, self.risk
         if not cfg.enabled:
             return CycleResult("DISABLED", "ai disabled")
+        if self.unavailable_reason:
+            return CycleResult("DISABLED", self.unavailable_reason)
         if not self.api_key_present or self.llm is None:
             return CycleResult("NO_KEY", f"no api key (set {cfg.api_key_env})")
         try:
@@ -134,24 +155,26 @@ class AIWorker:
             user = build_user_prompt([self.service.market_snapshot(symbols)], self.service.portfolio_summary())
             return Prepared(SYSTEM_PROMPT, user, tuple(symbols))
         except Exception as exc:  # MT5 hiccup etc.: record and try again next hour
-            return CycleResult("FAILED", type(exc).__name__)
+            return CycleResult("FAILED", _reason(exc))
 
     # ------------------------------------------------------------------ finish
     def finish(self, prepared: Prepared, outcome: LLMResult | BaseException, now: datetime) -> CycleResult:
         """Apply the model's answer through the risk engine (main thread only)."""
         if isinstance(outcome, BaseException):
             # class name only: SDK error messages may echo request details
-            return CycleResult("FAILED", type(outcome).__name__, prepared.symbols, model=self.cfg.model)
+            return CycleResult("FAILED", _reason(outcome), prepared.symbols, model=self.cfg.model)
         meta = dict(
             symbols=prepared.symbols,
             model=outcome.model or self.cfg.model,
             request_id=outcome.request_id,
             usage=outcome.usage.to_dict(),
+            stop_reason=outcome.stop_reason,
+            fallback_used=outcome.fallback_used,
         )
         if outcome.refused:
             return CycleResult("FAILED", "refusal", **meta)
         parsed = parse_signals(outcome.text)
-        if not parsed.signals:
+        if not parsed.signals and parsed.errors:  # a valid {"signals": []} is a normal "no setups" answer
             return CycleResult("FAILED", "invalid output", errors=(outcome.text[:_REPLY_KEEP], *parsed.errors), **meta)
 
         allowed = set(prepared.symbols)
@@ -205,6 +228,8 @@ class AIWorker:
             self.record(result, now)
             return result
 
+        if self.watch.warming_up(now, self.cfg.market_stale_minutes):
+            return None  # just (re)started: don't spend the hour on "market closed"
         hour = now.strftime("%Y-%m-%dT%H")
         journal = self.service.journal
         if now.minute < self.cfg.minute_offset or journal.get_json("ai_cycle_last_hour") == hour:
@@ -260,6 +285,8 @@ class AIWorker:
                     "request_id": result.request_id,
                     "signals": result.signals,
                     "approved": result.approved,
+                    "stop_reason": result.stop_reason,
+                    "fallback_used": result.fallback_used,
                     "errors": list(result.errors),
                 },
             },

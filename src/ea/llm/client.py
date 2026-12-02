@@ -79,15 +79,20 @@ class AnthropicLLM:
         }
 
     def complete(self, system: str, user: str) -> LLMResult:
+        # Stream: a long Opus answer through a Cloudflare-fronted relay can exceed the
+        # 100 s limit for a silent HTTP response; streamed events keep the connection alive.
         kwargs = self._request(system, user)
         if self.cfg.refusal_fallback:
-            response = self._client.beta.messages.create(**kwargs, betas=[FALLBACK_BETA], fallbacks="default")
+            manager = self._client.beta.messages.stream(**kwargs, betas=[FALLBACK_BETA], fallbacks="default")
         else:
-            response = self._client.messages.create(**kwargs)
-        return self._result(response)
+            manager = self._client.messages.stream(**kwargs)
+        with manager as stream:
+            response = stream.get_final_message()
+            request_id = getattr(stream, "request_id", None)  # streamed: the id lives on the stream
+        return self._result(response, request_id)
 
     @staticmethod
-    def _result(response: Any) -> LLMResult:
+    def _result(response: Any, request_id: str | None = None) -> LLMResult:
         content = list(getattr(response, "content", None) or [])
         # after a server-side fallback, everything before the last fallback block is the declined model's output
         last_fallback = max((i for i, b in enumerate(content) if getattr(b, "type", None) == "fallback"), default=-1)
@@ -105,7 +110,7 @@ class AnthropicLLM:
             text=text,
             stop_reason=stop_reason,
             model=str(getattr(response, "model", "")),
-            request_id=getattr(response, "_request_id", None),
+            request_id=request_id or getattr(response, "_request_id", None),
             usage=usage,
             refused=stop_reason == "refusal",
             fallback_used=any(getattr(i, "type", None) == "fallback_message" for i in iterations),

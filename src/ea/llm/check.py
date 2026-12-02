@@ -33,7 +33,9 @@ def _is_auth_error(exc: BaseException) -> bool:
 
 
 class _AuthFailed(Exception):
-    pass
+    def __init__(self, text: str, status: int | None):
+        super().__init__(text)
+        self.status = status
 
 
 def _ping(cfg: AIConfig, make_llm: Callable[[AIConfig], LLMClient]) -> tuple[bool, list[str]]:
@@ -41,7 +43,7 @@ def _ping(cfg: AIConfig, make_llm: Callable[[AIConfig], LLMClient]) -> tuple[boo
         res = make_llm(cfg).complete(PING_SYSTEM, PING_USER)
     except Exception as exc:
         if _is_auth_error(exc):
-            raise _AuthFailed(_error(exc)) from None
+            raise _AuthFailed(_error(exc), getattr(exc, "status_code", None)) from None
         return False, [f"ping failed: {_error(exc)}"]
     parsed = parse_signals(res.text)
     found = any(s.symbol == "TEST" for s in parsed.signals)
@@ -70,7 +72,12 @@ def ai_check(cfg: AIConfig, api_key: str | None, make_llm: Callable[[AIConfig], 
     try:
         ok, ping_lines = _ping(cfg, make_llm)
     except _AuthFailed as exc:
-        lines += [f"ping failed: {exc}", f"the relay rejected the API key: check {cfg.api_key_env}"]
+        if exc.status == 403 or (exc.status is None and "PermissionDenied" in str(exc)):
+            advice = ("the relay refused the request (HTTP 403): the key may lack access to this model, "
+                      "or a firewall (e.g. Cloudflare) is blocking this machine")
+        else:
+            advice = f"the relay rejected the API key: check {cfg.api_key_env}"
+        lines += [f"ping failed: {exc}", advice]
         return False, lines
     lines += ping_lines
     if ok:

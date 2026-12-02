@@ -204,11 +204,14 @@ ea-dashboard --config data/demo.toml
 
 ```powershell
 pip install -e ".[mt5,dashboard,ai]"
-setx MAXPLUS_API_KEY "ccsk-..."        # ใส่ key จริงของคุณ แล้วเปิดหน้าต่าง PowerShell ใหม่
+$k = Read-Host "maxplus API key" -AsSecureString   # วาง key ตรงนี้ (ไม่แสดงบนจอ ไม่ถูกบันทึกในประวัติคำสั่ง)
+setx MAXPLUS_API_KEY ([System.Net.NetworkCredential]::new("", $k).Password) | Out-Null
+# ปิดแล้วเปิดหน้าต่าง PowerShell ใหม่ ให้ค่าใหม่มีผล
 ea-cli ai-check                        # ทดสอบ relay ก่อน (ไม่ต้องเปิด MT5)
 ea-cli worker                          # รันแทน ea-cli monitor
 ```
 
+- **อย่าพิมพ์ key ตรงๆ ในบรรทัดคำสั่ง** (เช่น `setx MAXPLUS_API_KEY "ccsk-..."`) เพราะ PowerShell จะเก็บบรรทัดนั้นเป็นข้อความธรรมดาในไฟล์ประวัติคำสั่ง ให้ใช้ `Read-Host` ตามตัวอย่างข้างบน หรือตั้งผ่าน System Properties → Environment Variables
 - **key อยู่ใน environment variable `MAXPLUS_API_KEY` เท่านั้น:** ห้ามใส่ใน `config/settings.toml` (ระบบจะไม่ยอมโหลด config ที่มี key แปลกปลอม), ห้าม commit ขึ้น GitHub และห้ามใส่ใน Streamlit
 - **`ea-cli ai-check`:** แสดงรายชื่อโมเดลของ relay และยิงคำขอเล็กหนึ่งครั้ง ถ้า relay ไม่รองรับฟีเจอร์ไหน จะบอกให้ตั้ง `... = false` ใน `[ai]` ถ้าขึ้นว่า "rejected the API key" แปลว่า key ผิด
 - **รัน `ea-cli worker` หรือ `ea-cli monitor` อย่างใดอย่างหนึ่ง ห้ามรันพร้อมกัน:** `worker` ทำงานของ `monitor` ครบอยู่แล้ว ได้แก่ ตัวจัดการไม้ก่อนข่าวและส่งข้อมูลให้แดชบอร์ด

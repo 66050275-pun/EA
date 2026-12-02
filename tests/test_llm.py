@@ -76,3 +76,26 @@ def test_prompts_forbid_trading_symbols_in_blackout():
 
     rule = '- Never propose BUY/SELL for a symbol whose currency is listed under "blackout now".'
     assert rule in SYSTEM_PROMPT and rule in MCP_PROMPT
+
+
+# ---------------------------------------------------------------- final review: JSON wrapped without a fence
+_SIG = '{"signals": [{"symbol": "EURUSD", "action": "HOLD", "confidence": 3, "rationale": "range"}]}'
+
+
+def test_parse_json_after_unfenced_prose():
+    r = parse_signals("Here are my signals:\n" + _SIG)
+    assert [s.symbol for s in r.signals] == ["EURUSD"] and r.errors == []
+
+
+def test_parse_json_followed_by_trailing_prose():
+    r = parse_signals(_SIG + "\n\nLet me know if you need more.")
+    assert [s.symbol for s in r.signals] == ["EURUSD"]
+
+
+def test_parse_skips_a_non_json_fence_before_the_json_fence():
+    text = "```python\nprint('levels')\n```\nThen:\n```json\n" + _SIG + "\n```"
+    assert [s.symbol for s in parse_signals(text).signals] == ["EURUSD"]
+
+
+def test_parse_still_rejects_truncated_json():
+    assert parse_signals("Signals: " + _SIG[:40]).signals == []

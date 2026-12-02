@@ -18,11 +18,16 @@ def build_ai_worker(cfg: AppConfig, service: TradingService) -> AIWorker:
     """The key is read from the environment only; without it the worker runs with no AI cycle."""
     key = os.environ.get(cfg.ai.api_key_env) or None
     llm = None
+    unavailable = None
     if cfg.ai.enabled and key:
         from ea.llm.client import AnthropicLLM
 
-        llm = AnthropicLLM(cfg.ai, key)
-    return AIWorker(service, llm, cfg.ai, cfg.risk, api_key_present=key is not None)
+        try:
+            llm = AnthropicLLM(cfg.ai, key)
+        except ImportError:  # keep the news guard and heartbeat running without the AI cycle
+            unavailable = 'anthropic SDK not installed: pip install -e ".[ai]"'
+    return AIWorker(service, llm, cfg.ai, cfg.risk, api_key_present=key is not None,
+                    unavailable_reason=unavailable)
 
 
 def build_calendar(cfg: AppConfig) -> CalendarService | None:
