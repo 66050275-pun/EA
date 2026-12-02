@@ -78,6 +78,27 @@ def ago(seconds: float) -> str:
 
 
 # --------------------------------------------------------------------------- header
+AI_STALE_SECONDS = 2 * 3600  # the worker records a cycle (or a skip) every hour
+
+
+def _ai_badge(latest: dict | None) -> None:
+    """Hourly AI worker status from the journal (written by `ea-cli worker`)."""
+    age = D.heartbeat_age(latest.get("ts")) if latest else None
+    status = (latest or {}).get("status")
+    reason = (latest or {}).get("reason")
+    if status == "DISABLED":
+        st.badge("AI: ปิดอยู่", icon=":material/smart_toy:", color="gray", help="[ai] enabled = false")
+    elif status == "NO_KEY":
+        st.badge("AI: ไม่มี key", icon=":material/key_off:", color="orange", help=reason)
+    elif age is None or age > AI_STALE_SECONDS:
+        st.badge("AI: ไม่ทำงาน", icon=":material/smart_toy:", color="gray",
+                 help="ไม่มีรอบ AI ในช่วง 2 ชั่วโมงที่ผ่านมา: ตรวจว่า `ea-cli worker` ยังรันอยู่")
+    elif status == "FAILED":
+        st.badge(f"AI: {local_time(latest['ts'])[-5:]} ✗", icon=":material/smart_toy:", color="red", help=reason)
+    else:  # OK / SKIPPED
+        st.badge(f"AI: {local_time(latest['ts'])[-5:]} ✓", icon=":material/smart_toy:", color="green", help=reason)
+
+
 def render_header(snap: dict | None, kill: dict | None, age: float | None) -> None:
     left, right = st.columns([2, 3], vertical_alignment="bottom")
     with left:
@@ -107,6 +128,7 @@ def render_header(snap: dict | None, kill: dict | None, age: float | None) -> No
                 for b in cal.get("blackouts", []):
                     st.badge(f"ช่วงห้าม: {b['currency']} ถึง {local_time(b['until_utc'])}",
                              icon=":material/do_not_disturb_on:", color="orange")
+            _ai_badge(JOURNAL.get_json("ai_cycle_latest"))
             if kill:
                 st.badge("Kill switch เปิดอยู่", icon=":material/block:", color="red")
             else:
@@ -270,6 +292,14 @@ def render_decisions() -> None:
     if symbols:
         mask &= df["symbol"].isin(symbols)
     view = df[mask].reset_index(drop=True)
+
+    latest_ai = JOURNAL.get_json("ai_cycle_latest") or {}
+    tokens = JOURNAL.get_json(f"ai_tokens_month:{datetime.now(timezone.utc):%Y-%m}") or {}
+    t = st.columns(4)
+    t[0].metric("Token เดือนนี้ (input)", f"{tokens.get('input_tokens', 0):,}", border=True)
+    t[1].metric("Token เดือนนี้ (output)", f"{tokens.get('output_tokens', 0):,}", border=True)
+    t[2].metric("Token เดือนนี้ (cache read)", f"{tokens.get('cache_read_input_tokens', 0):,}", border=True)
+    t[3].metric("โมเดล AI", latest_ai.get("model") or "–", border=True)
 
     counts = view["status"].value_counts()
     k = st.columns(4)

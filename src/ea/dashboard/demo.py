@@ -120,6 +120,20 @@ def seed(journal: Journal, now: datetime | None = None, days: int = 10) -> None:
             {"ok": True, "ticket": 5000 + k} if status == "APPROVED" else None,
             ts=(now - timedelta(hours=60 - k)).isoformat(timespec="seconds"),
         )
+    usage = {"input_tokens": 5200, "output_tokens": 1900, "cache_read_input_tokens": 4100,
+             "cache_creation_input_tokens": 0}
+    journal.log_decision(
+        {"action": "AI_CYCLE", "symbol": "", "model": "claude-opus-5-5", "symbols": ["EURUSD", "GBPUSD", "XAUUSD"],
+         "rationale": "3 signals, 1 approved"},
+        {"status": "OK", "symbol": "", "rejections": [],
+         "metrics": {"usage": usage, "request_id": "req_demo", "signals": 3, "approved": 1, "errors": []}},
+        None,
+        ts=(now - timedelta(minutes=2)).isoformat(timespec="seconds"),
+    )
+    journal.add_ai_tokens(now.strftime("%Y-%m"), {k: v * 180 for k, v in usage.items()})
+    journal.set_json("ai_cycle_latest", {"ts": now.isoformat(timespec="seconds"), "status": "OK",
+                                         "reason": "3 signals, 1 approved", "model": "claude-opus-5-5",
+                                         "usage": usage})
     journal.log_decision(
         {"action": "PRE_NEWS_BE", "symbol": "EURUSD", "ticket": 5101, "event": "Nonfarm Payrolls",
          "rationale": "move SL to break-even 1.0982 before news"},
@@ -132,6 +146,9 @@ def seed(journal: Journal, now: datetime | None = None, days: int = 10) -> None:
 def tick(journal: Journal, min_interval_s: float = 20.0, now: datetime | None = None) -> bool:
     """Stand in for `ea-cli monitor`: append a jittered snapshot if the last one is old."""
     now = now or datetime.now(timezone.utc)
+    ai = journal.get_json("ai_cycle_latest")
+    if ai and (now - datetime.fromisoformat(ai["ts"])).total_seconds() > 3600:
+        journal.set_json("ai_cycle_latest", {**ai, "ts": now.isoformat(timespec="seconds")})  # an "hourly" cycle
     last = journal.latest_snapshot()
     if last is None:
         return False

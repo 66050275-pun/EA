@@ -143,7 +143,8 @@ def test_demo_tick_appends_fresh_snapshot():
     assert not demo.tick(j, now=datetime(2026, 12, 1, 0, 1, 5, tzinfo=timezone.utc))  # too soon
     assert len(j.equity_history()) == n + 1
     decisions = j.recent_decisions(100)
-    assert len(decisions) == 61  # 60 hourly AI decisions + 1 pre-news action
+    assert len(decisions) == 62  # 60 hourly AI decisions + 1 AI cycle row + 1 pre-news action
+    assert decisions[1]["signal"]["action"] == "AI_CYCLE"
     assert decisions[0]["signal"]["action"] == "PRE_NEWS_BE"
     assert j.get_json("calendar_latest")["events"]
 
@@ -214,3 +215,62 @@ def test_calendar_frame_untimed_event_shows_date_at_midnight_not_a_fake_time():
     df = D.calendar_frame(evs, "Asia/Bangkok", ["high"])
     assert str(df.loc[0, "time"]) == "2026-12-04 00:00:00"
     assert df.loc[0, "title"] == "BoJ Policy Rate (ไม่ทราบเวลา)"
+
+
+# ---------------------------------------------------------------- AI worker status
+def _ai_latest(status, minutes_ago=5, reason="1 signals, 1 approved"):
+    ts = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat(timespec="seconds")
+    return {"ts": ts, "status": status, "reason": reason, "model": "claude-opus-5-5", "usage": {}}
+
+
+@pytest.mark.parametrize("latest, expected", [
+    (_ai_latest("OK"), "✓"),
+    (_ai_latest("SKIPPED", reason="weekend"), "✓"),
+    (_ai_latest("FAILED", reason="AuthenticationError"), "✗"),
+    (_ai_latest("NO_KEY", reason="no api key"), "AI: ไม่มี key"),
+    (_ai_latest("DISABLED", reason="ai disabled"), "AI: ปิดอยู่"),
+    (_ai_latest("OK", minutes_ago=180), "AI: ไม่ทำงาน"),
+    (None, "AI: ไม่ทำงาน"),
+])
+def test_ai_badge_states(app, latest, expected):
+    app.write_snapshot(snapshot())
+    if latest is not None:
+        app.set_json("ai_cycle_latest", latest)
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    assert not at.exception
+    text = _markdown_text(at)
+    assert expected in text
+    if expected in ("✓", "✗"):
+        assert "AI: " in text
+
+
+def test_token_card_shows_month_totals(app):
+    app.write_snapshot(snapshot())
+    month = datetime.now(timezone.utc).strftime("%Y-%m")
+    app.add_ai_tokens(month, {"input_tokens": 12345, "output_tokens": 678, "cache_read_input_tokens": 9000,
+                              "cache_creation_input_tokens": 0})
+    app.set_json("ai_cycle_latest", _ai_latest("OK"))
+    app.log_decision({"symbol": "EURUSD", "action": "HOLD", "confidence": 3, "rationale": "x"},
+                     {"status": "HOLD", "symbol": "EURUSD", "rejections": []})
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    metrics = {m.label: m.value for m in at.metric}
+    assert metrics["Token เดือนนี้ (input)"] == "12,345" and metrics["Token เดือนนี้ (output)"] == "678"
+    assert metrics["Token เดือนนี้ (cache read)"] == "9,000" and metrics["โมเดล AI"] == "claude-opus-5-5"
+
+
+def test_demo_mode_has_ai_badge():
+    entry = str(Path(__file__).resolve().parents[1] / "streamlit_app.py")
+    at = AppTest.from_file(entry, default_timeout=30).run()
+    text = _markdown_text(at)
+    assert "AI: " in text and "✓" in text
+
+
+def test_demo_tick_keeps_ai_status_fresh():
+    from ea.dashboard import demo
+
+    j = Journal(":memory:")
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    demo.seed(j, now=start, days=1)
+    assert j.get_json("ai_cycle_latest")["status"] == "OK"
+    demo.tick(j, now=start + timedelta(hours=3))
+    assert j.get_json("ai_cycle_latest")["ts"].startswith("2026-12-01T03:")
