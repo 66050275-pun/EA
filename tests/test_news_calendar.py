@@ -201,3 +201,14 @@ def test_policy_values_are_validated_and_normalised(tmp_path):
         p.write_text(f"[news]\n{bad}\n")
         with pytest.raises(ValueError, match="must be one of"):
             load_config(p)
+
+
+def test_snapshot_carries_mt5_fallback_reason():
+    class Mt5:
+        last_error = "stale: file is 15 min old"
+
+        def load(self, now):
+            return None
+
+    snap_ = CalendarService(NewsConfig(), Mt5(), FakeSource([ev("ff:1", T)])).snapshot(T)
+    assert snap_.status == "fallback_forexfactory" and snap_.detail == "MT5: stale: file is 15 min old"

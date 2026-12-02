@@ -85,7 +85,7 @@ class NewsGuard:
         ]
         if not pending:
             return None
-        action = "CLOSE"
+        action = "CHECK"  # failures before a decision is made are not a close attempt
         try:
             currencies = {leg for leg, _ in self.legs_fn(pos.symbol)}
             pending = [e for e in pending if e.currency in currencies]

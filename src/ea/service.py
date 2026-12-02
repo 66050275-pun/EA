@@ -147,6 +147,7 @@ class TradingService:
             "status": snap.status,
             "source": snap.source_used,
             "generated_utc": snap.generated_utc.isoformat() if snap.generated_utc else None,
+            "detail": snap.detail,
             "blackouts_now": [_blackout_dict(b) for b in self.active_blackouts(watchlist_only=True).values()],
             "next_24h": [
                 e.to_dict()
@@ -267,6 +268,7 @@ class TradingService:
         payload["calendar"] = {
             "status": snap.status,
             "source": snap.source_used,
+            "detail": snap.detail,
             "blackouts": [_blackout_dict(b) for b in self.active_blackouts(watchlist_only=True).values()],
         }
         if self.calendar is not None:

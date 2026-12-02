@@ -15,6 +15,12 @@ from typing import Any
 from ea.news.models import CalendarEvent
 
 FetchFn = Callable[[str], bytes]
+_FF_RETRY_AFTER = timedelta(minutes=15)  # after a failed fetch; the feed is rate limited
+
+
+def _feed_week(dt: datetime) -> tuple[int, int]:
+    """ForexFactory weeks run Sunday-Saturday; shift a day so Sunday joins the following ISO week."""
+    return tuple((dt + timedelta(days=1)).isocalendar()[:2])  # type: ignore[return-value]
 
 
 def _utc(ts: str) -> datetime:
@@ -44,10 +50,18 @@ class MT5FileCalendar:
     def __init__(self, path: str | Path, stale_after_minutes: int):
         self.path = Path(path)
         self.stale_after = timedelta(minutes=stale_after_minutes)
+        self.last_error: str | None = None
 
     def load(self, now: datetime) -> list[CalendarEvent] | None:
+        """Events, or None with the reason in `last_error` (shown by `ea-cli calendar` and the dashboard)."""
+        self.last_error: str | None = None
         try:
             raw = self.path.read_bytes()
+        except FileNotFoundError:
+            return self._fail(f"missing: {self.path} (is the EA_CalendarExport service running?)")
+        except OSError as exc:
+            return self._fail(f"unreadable: {exc}")
+        try:
             try:
                 text = raw.decode("utf-8-sig")
             except UnicodeDecodeError:
@@ -57,14 +71,19 @@ class MT5FileCalendar:
             data = json.loads(text)
             generated = _utc(data["generated_utc"])
             events = [self._event(e) for e in data["events"]]
-        except (OSError, ValueError, KeyError, TypeError):
-            return None  # missing, mid-write, or malformed: let the caller fall back
-        if now - generated > self.stale_after:
-            return None
+        except (ValueError, KeyError, TypeError) as exc:
+            return self._fail(f"unreadable: {type(exc).__name__}: {exc}")  # mid-write or malformed
+        age = now - generated
+        if age > self.stale_after:
+            return self._fail(f"stale: file is {int(age.total_seconds() // 60)} min old")
         horizon = now + timedelta(days=7)
         if not any(now <= e.time_utc <= horizon for e in events):
-            return None  # fresh but empty (e.g. written while the terminal was offline)
+            return self._fail("empty: no event in the next 7 days (terminal offline?)")
         return events
+
+    def _fail(self, reason: str) -> None:
+        self.last_error = reason
+        return None
 
     @staticmethod
     def _event(e: dict[str, Any]) -> CalendarEvent:
@@ -103,19 +122,27 @@ class ForexFactoryCalendar:
         self.cache_path = Path(cache_path)
         self.refresh = timedelta(minutes=refresh_minutes)
         self._fetch = fetch or _default_fetch
+        self._last_failure: datetime | None = None
 
     def load(self, now: datetime) -> list[CalendarEvent] | None:
         cache = self._read_cache()
         if cache and now - _utc(cache["fetched_utc"]) < self.refresh:
             return self._parse(cache["raw"])
+        if self._last_failure and now - self._last_failure < min(self.refresh, _FF_RETRY_AFTER):
+            return self._stale_cache_events(cache, now)
         try:
             raw = json.loads(self._fetch(self.url))
             events = self._parse(raw)
             if not events:
                 raise ValueError("ForexFactory feed is empty")
         except Exception:  # network, HTTP, JSON, schema or empty feed all mean "fetch failed"
+            self._last_failure = now
             return self._stale_cache_events(cache, now)
-        self._write_cache({"fetched_utc": now.isoformat(), "raw": raw})
+        self._last_failure = None
+        try:
+            self._write_cache({"fetched_utc": now.isoformat(), "raw": raw})
+        except OSError:
+            pass  # still use the fresh events; the cache is only an optimisation
         return events
 
     def _stale_cache_events(self, cache: dict[str, Any] | None, now: datetime) -> list[CalendarEvent] | None:
@@ -128,7 +155,7 @@ class ForexFactoryCalendar:
         if not events:
             return None
         newest = max(e.time_utc for e in events)
-        return events if newest.isocalendar()[:2] == now.isocalendar()[:2] else None
+        return events if _feed_week(newest) == _feed_week(now) else None
 
     def _read_cache(self) -> dict[str, Any] | None:
         try:
@@ -140,7 +167,7 @@ class ForexFactoryCalendar:
 
     def _write_cache(self, data: dict[str, Any]) -> None:
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.cache_path.with_suffix(".tmp")
+        tmp = self.cache_path.with_suffix(f".{os.getpid()}.tmp")  # monitor and MCP may both write
         tmp.write_text(json.dumps(data), encoding="utf-8")
         os.replace(tmp, self.cache_path)
 

@@ -58,11 +58,13 @@ class CalendarService:
         events = self._mt5.load(now) if self._mt5 else None
         if events is not None:
             return CalendarSnapshot(tuple(events), "mt5", "ok_mt5", now)
+        reason = getattr(self._mt5, "last_error", None) if self._mt5 else "not configured (no APPDATA path)"
+        detail = f"MT5: {reason}" if reason else None
         if self._ff and self.cfg.forexfactory_enabled:
             events = self._ff.load(now)
             if events is not None:
-                return CalendarSnapshot(tuple(events), "forexfactory", "fallback_forexfactory", now)
-        return CalendarSnapshot((), None, "unavailable", now)
+                return CalendarSnapshot(tuple(events), "forexfactory", "fallback_forexfactory", now, detail)
+        return CalendarSnapshot((), None, "unavailable", now, detail)
 
     def trading_blocked(self, snap: CalendarSnapshot) -> bool:
         return snap.status == "unavailable" and self.cfg.calendar_unavailable_policy == "block"

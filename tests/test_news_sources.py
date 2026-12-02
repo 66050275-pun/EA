@@ -165,3 +165,48 @@ def test_ff_untimed_event_keeps_its_feed_date(tmp_path):
 
 def test_ff_empty_feed_counts_as_unavailable(tmp_path):
     assert ForexFactoryCalendar("u", tmp_path / "c.json", 60, fetch=Fetch(payload=b"[]")).load(NOW) is None
+
+
+# ---------------------------------------------------------------- deferred minors (round 2)
+def test_ff_backs_off_after_a_failed_fetch(tmp_path):
+    fetch = Fetch(fail=True)
+    cal = ForexFactoryCalendar("u", tmp_path / "c.json", 60, fetch=fetch)
+    assert cal.load(NOW) is None
+    assert cal.load(NOW + timedelta(minutes=5)) is None
+    assert fetch.calls == 1  # no hammering a rate-limited feed every minute
+    cal.load(NOW + timedelta(minutes=16))
+    assert fetch.calls == 2
+
+
+def test_ff_cache_write_failure_does_not_raise(tmp_path):
+    blocker = tmp_path / "not_a_dir"
+    blocker.write_text("x")
+    cal = ForexFactoryCalendar("u", blocker / "c.json", 60, fetch=Fetch())  # parent is a file: write fails
+    evs = cal.load(NOW)
+    assert evs and any(e.title == "Nonfarm Payrolls" for e in evs)
+
+
+def test_ff_sunday_counts_as_the_feed_week(tmp_path):
+    ForexFactoryCalendar("u", tmp_path / "c.json", 60, fetch=Fetch()).load(NOW)
+    data = json.loads((tmp_path / "c.json").read_text())
+    for e in data["raw"]:  # move the cached feed to the week starting Sunday 2026-12-06
+        e["date"] = e["date"].replace("2026-12-04", "2026-12-07")
+    (tmp_path / "c.json").write_text(json.dumps(data))
+    sunday_evening = datetime(2026, 12, 6, 22, 0, tzinfo=UTC)
+    down = ForexFactoryCalendar("u", tmp_path / "c.json", 60, fetch=Fetch(fail=True))
+    assert down.load(sunday_evening)  # FF weeks run Sun-Sat; ISO weeks would reject this
+
+
+def test_mt5_reports_why_it_was_not_used(tmp_path, mt5_file):
+    missing = MT5FileCalendar(tmp_path / "nope.json", 10)
+    assert missing.load(NOW) is None and "missing" in missing.last_error
+    stale = MT5FileCalendar(mt5_file, 10)
+    assert stale.load(NOW + timedelta(minutes=11)) is None and "stale" in stale.last_error
+    ok = MT5FileCalendar(mt5_file, 10)
+    assert ok.load(NOW) and ok.last_error is None
+
+
+def test_mql5_rounds_offset_and_escapes_control_chars():
+    src = (Path(__file__).parents[1] / "mql5" / "EA_CalendarExport.mq5").read_text()
+    assert "900" in src and "MathRound" in src
+    assert "ushort" in src and "< 32" in src  # every control char below 0x20, not only \r\n\t

@@ -54,16 +54,22 @@ string DateOnly(const datetime t)
    return StringFormat("%04d-%02d-%02d", s.year, s.mon, s.day);
   }
 
-//--- JSON string literal with escaping
+//--- JSON string literal: escape \ and ", replace every control char (< 32) with a space
 string JsonStr(const string text)
   {
-   string s = text;
-   StringReplace(s, "\\", "\\\\");
-   StringReplace(s, "\"", "\\\"");
-   StringReplace(s, "\r", " ");
-   StringReplace(s, "\n", " ");
-   StringReplace(s, "\t", " ");
-   return "\"" + s + "\"";
+   string out = "";
+   const int len = StringLen(text);
+   for(int i = 0; i < len; i++)
+     {
+      const ushort c = StringGetCharacter(text, i);
+      if(c == '\\' || c == '"')
+         out += "\\" + ShortToString(c);
+      else if(c < 32)
+         out += " ";
+      else
+         out += ShortToString(c);
+     }
+   return "\"" + out + "\"";
   }
 
 string Importance(const ENUM_CALENDAR_EVENT_IMPORTANCE imp)
@@ -116,7 +122,8 @@ string FormatValue(const double value, const MqlCalendarEvent &ev)
 bool ExportOnce()
   {
    const datetime server_now = TimeTradeServer();
-   const long     offset     = (long)(server_now - TimeGMT());   // server time - UTC, seconds
+   // server time - UTC, seconds; two clock reads can differ by 1 s, so snap to a 15-minute zone step
+   const long     offset     = (long)MathRound((double)(server_now - TimeGMT()) / 900.0) * 900;
 
    MqlCalendarValue values[];
    // CalendarValueHistory returns bool (success), not a count: the count is the array size.

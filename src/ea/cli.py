@@ -32,12 +32,15 @@ def run_monitor(service, interval: float, iterations: int | None = None) -> None
     last_prune = 0.0
     while iterations is None or count < iterations:
         started = time.monotonic()
-        try:
-            run_guard = getattr(service, "run_news_guard", None)
-            if run_guard is not None:
+        run_guard = getattr(service, "run_news_guard", None)
+        if run_guard is not None:
+            try:
                 for act in run_guard():
                     print(f"{time.strftime('%H:%M:%S')} news guard: {act.action} #{act.ticket} {act.symbol} "
                           f"-> {act.status} ({act.message})", flush=True)
+            except Exception as exc:  # the heartbeat below must still run
+                print(f"{time.strftime('%H:%M:%S')} news guard failed: {exc}", file=sys.stderr, flush=True)
+        try:
             snap = service.publish_status()
             acct = snap["account"]
             print(f"{time.strftime('%H:%M:%S')} equity {acct['equity']:.2f} heat {snap['portfolio']['heat_pct']}%", flush=True)

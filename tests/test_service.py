@@ -262,3 +262,18 @@ def test_unresolvable_watchlist_symbol_does_not_break_evaluate_or_status():
     assert svc.publish_status()["calendar"]["blackouts"][0]["currency"] == "USD"
     assert svc.tradeable_symbols() == []
     assert svc.calendar_report()["legs"]["BTCUSD"] == "unavailable"
+
+
+def test_calendar_detail_reaches_report_and_status():
+    class Mt5:
+        last_error = "missing: no such file"
+
+        def load(self, now):
+            return None
+
+    gw = FakeGateway()
+    cal = CalendarService(NewsConfig(), Mt5(), Src([news_event("ff:1", 20)]))
+    svc = TradingService(gw, RiskConfig(), TradingConfig(watchlist=("EURUSD",)), Journal(":memory:"),
+                         calendar=cal, clock=lambda: CLOCK)
+    assert svc.calendar_report()["detail"] == "MT5: missing: no such file"
+    assert svc.publish_status()["calendar"]["detail"] == "MT5: missing: no such file"

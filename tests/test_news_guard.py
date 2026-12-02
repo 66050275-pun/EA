@@ -184,3 +184,28 @@ def test_two_due_events_on_one_currency_act_once_per_position():
     assert gw.closed == [losing.ticket] and gw.modified == [(winning.ticket, 1.2690, None)]
     assert sorted(a.status for a in acts) == ["DONE", "DONE"]
     assert guard(gw, j).run([NFP, retail], NOW) == []  # both (ticket, event) keys recorded
+
+
+def test_failure_before_decision_is_labelled_check():
+    gw = Gateway()
+    gw.add_position("EURUSD", Side.BUY, 0.5, 1.1010, sl=1.0990)
+    gw._positions[0] = replace(gw._positions[0], symbol="BROKEN")
+    acts = guard(gw).run([NFP], NOW)
+    assert [(a.action, a.status) for a in acts] == [("CHECK", "FAILED")]
+
+
+def test_guard_failure_does_not_skip_the_heartbeat():
+    from ea.cli import run_monitor
+
+    class Svc:
+        published = 0
+
+        def run_news_guard(self):
+            raise RuntimeError("positions_get failed")
+
+        def publish_status(self):
+            Svc.published += 1
+            return {"account": {"equity": 1.0}, "portfolio": {"heat_pct": 0.0}}
+
+    run_monitor(Svc(), interval=0, iterations=2)
+    assert Svc.published == 2

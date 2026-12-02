@@ -101,9 +101,9 @@ def render_header(snap: dict | None, kill: dict | None, age: float | None) -> No
                 if status == "ok_mt5":
                     st.badge("ปฏิทิน: MT5", icon=":material/event:", color="green")
                 elif status == "fallback_forexfactory":
-                    st.badge("ปฏิทิน: สำรอง FF", icon=":material/event:", color="orange")
+                    st.badge("ปฏิทิน: สำรอง FF", icon=":material/event:", color="orange", help=cal.get("detail"))
                 elif status == "unavailable":
-                    st.badge("ไม่มีปฏิทิน", icon=":material/event_busy:", color="red")
+                    st.badge("ไม่มีปฏิทิน", icon=":material/event_busy:", color="red", help=cal.get("detail"))
                 for b in cal.get("blackouts", []):
                     st.badge(f"ช่วงห้าม: {b['currency']} ถึง {local_time(b['until_utc'])}",
                              icon=":material/do_not_disturb_on:", color="orange")

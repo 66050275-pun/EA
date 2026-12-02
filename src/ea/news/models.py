@@ -38,6 +38,7 @@ class CalendarSnapshot:
     source_used: str | None  # "mt5" | "forexfactory" | None
     status: str  # "ok_mt5" | "fallback_forexfactory" | "unavailable" | "disabled"
     generated_utc: datetime | None
+    detail: str | None = None  # why the primary source was not used, e.g. "MT5: stale: file is 15 min old"
 
 
 @dataclass(frozen=True)
