@@ -1,6 +1,6 @@
 # ออกแบบ: ตัวรัน AI อัตโนมัติรายชั่วโมง (AI Worker) ผ่าน maxplus
 
-สถานะ: ร่าง รอผู้ใช้อนุมัติ · 2026-12-02
+สถานะ: รอผู้ใช้อนุมัติ · 2026-12-02
 
 ## 1. เจตนาและเหตุผล
 
@@ -79,6 +79,7 @@ refusal_fallback = true           # beta server-side fallback; ปิดถ้�
 prompt_cache = true               # cache_control ที่ system prompt
 minute_offset = 1                 # รันที่นาที :01 ให้แท่ง M5 ของ :55 ปิดและ snapshot อัปเดต
 market_stale_minutes = 10         # tick ไม่ขยับเกินนี้ = ตลาดปิด (สุดสัปดาห์ วันหยุด ช่วงพักของทองคำ)
+trade_weekends = false            # ผู้ใช้เลือก: เทรดเฉพาะจันทร์-ศุกร์ (UTC) ทุกสัญลักษณ์ รวม BTCUSD
 ```
 
 ค่า `effort` ต้องอยู่ในชุดที่อนุญาต ถ้าไม่ใช่ให้ raise `ValueError` เหมือน `[news]` เพื่อกันพิมพ์ผิดแล้วระบบทำงานแบบหลวมๆ
@@ -111,6 +112,8 @@ market_stale_minutes = 10         # tick ไม่ขยับเกินนี
 ลำดับ (ข้ามก่อนเรียก AI ทุกกรณีที่เป็นไปได้ เพื่อไม่ให้เสียเงิน):
 1. ถ้า `ai.enabled = false` หรือไม่มี key → ไม่เขียนแถวลง journal ทุกชั่วโมง (กันขยะ) อัปเดตเฉพาะ `ai_cycle_latest` ให้แดชบอร์ดแสดง badge `AI: ปิดอยู่` (เทา) หรือ `AI: ไม่มี key` (ส้ม)
 2. ถ้า Kill switch เปิด → `SKIPPED: kill switch`
+2.5 ถ้า `trade_weekends = false` และวันนี้เป็นเสาร์หรืออาทิตย์ (UTC) → `SKIPPED: weekend`
+   - ช่วงตลาด FX เปิดเย็นวันอาทิตย์ (ราว 21:00–22:00 UTC) ก็ข้ามด้วย จนถึงวันจันทร์ 00:00 UTC (07:00 เวลาไทย) ถือว่าเลี่ยงช่วงเปิดตลาดที่สภาพคล่องต่ำ
 3. ถ้า daily loss ถึงเพดาน → `SKIPPED: daily loss` (เช็กจาก `account_status()` เทียบ `max_daily_loss_pct`)
 4. ถ้าเปิดไม้ครบ `max_open_positions` แล้ว หรือ heat + `risk_per_trade_pct` > `max_portfolio_heat_pct` → `SKIPPED: portfolio full`
 5. ถ้ามีโพซิชันที่ไม่มี SL → `SKIPPED: position without SL` เพราะ engine จะปฏิเสธทุกไม้อยู่แล้ว
@@ -204,7 +207,11 @@ market_stale_minutes = 10         # tick ไม่ขยับเกินนี
 - ข้อความสรุปสั้นใน rationale ของ `AI_CYCLE`
 - หน้าตาการ์ด token ในแดชบอร์ด ให้ใช้รูปแบบเดียวกับการ์ดเดิม
 
-## 7. การตัดสินใจของผู้เขียนหลังการตรวจ (ตรวจได้)
+## 7. คำตอบจากผู้ใช้หลังการตรวจ
+
+- **BTCUSD วันหยุด:** เทรดเฉพาะจันทร์-ศุกร์ทุกสัญลักษณ์ (`trade_weekends = false`) และเปิดวันหยุดได้ใน config
+
+## 7.1 การตัดสินใจของผู้เขียนหลังการตรวจ (ตรวจได้)
 
 - เรียก Claude ใน background thread แต่อ่าน MT5 และส่งสัญญาณบน main thread (§5.5) เพื่อให้ NewsGuard และ heartbeat ไม่ค้าง
 - `max_retries = 0` และ `timeout = 300` วิ: ไม่ยิงซ้ำเองเพราะอาจโดนคิดเงินสองครั้ง พลาดก็รอชั่วโมงหน้า
