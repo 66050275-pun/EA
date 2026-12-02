@@ -46,6 +46,24 @@ context_impacts = ["high", "medium"]    # levels shown to the AI
 context_ahead_hours = 4
 context_released_hours = 2
 
+[ai]
+# Hourly AI worker (`ea-cli worker`). Claude via the maxplus relay (Anthropic Messages format).
+# The API key is NOT stored here: set the environment variable named below on the VPS.
+enabled = true
+base_url = "https://api.maxplus-ai.cc/claude-native"
+api_key_env = "MAXPLUS_API_KEY"
+model = "claude-opus-5-5"
+effort = "medium"                 # low | medium | high | xhigh | max
+max_tokens = 16000
+timeout_seconds = 300
+max_retries = 0                   # no automatic re-send (could be billed twice); next hour tries again
+structured_output = true          # set false if `ea-cli ai-check` says the relay rejects it
+refusal_fallback = true           # set false if `ea-cli ai-check` says the relay rejects it
+prompt_cache = true
+minute_offset = 1                 # run at HH:01 so the last M5 bar has closed
+market_stale_minutes = 10         # prices unchanged this long = market closed for that symbol
+trade_weekends = false            # Monday-Friday (UTC) only, all symbols including BTCUSD
+
 [risk]
 risk_per_trade_pct = 1.0
 max_portfolio_heat_pct = 3.0

@@ -33,6 +33,33 @@ SIGNAL_JSON_SCHEMA: dict[str, Any] = {
     "required": ["signals"],
 }
 
+# For structured outputs (output_config.format): every object closed, every property required,
+# no numeric bounds (not supported there). Range checks stay in parse_signals.
+STRICT_SIGNAL_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "signals": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string"},
+                    "action": {"type": "string", "enum": ["BUY", "SELL", "HOLD"]},
+                    "entry": {"type": ["number", "null"]},
+                    "stop_loss": {"type": ["number", "null"]},
+                    "take_profit": {"type": ["number", "null"]},
+                    "confidence": {"type": "integer"},
+                    "rationale": {"type": "string"},
+                },
+                "required": ["symbol", "action", "entry", "stop_loss", "take_profit", "confidence", "rationale"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["signals"],
+    "additionalProperties": False,
+}
+
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 
 

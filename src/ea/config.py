@@ -62,6 +62,30 @@ class NewsConfig:
     context_released_hours: int = 2
 
 
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+
+
+@dataclass(frozen=True)
+class AIConfig:
+    """Hourly AI worker (Claude via the maxplus relay). The key itself is read from the
+    environment variable named by `api_key_env`, never from this file."""
+
+    enabled: bool = True
+    base_url: str = "https://api.maxplus-ai.cc/claude-native"
+    api_key_env: str = "MAXPLUS_API_KEY"
+    model: str = "claude-opus-5-5"
+    effort: str = "medium"  # low | medium | high | xhigh | max
+    max_tokens: int = 16000
+    timeout_seconds: int = 300
+    max_retries: int = 0  # a retried timeout may be billed twice; a missed hour just waits for the next
+    structured_output: bool = True
+    refusal_fallback: bool = True
+    prompt_cache: bool = True
+    minute_offset: int = 1
+    market_stale_minutes: int = 10
+    trade_weekends: bool = False
+
+
 @dataclass(frozen=True)
 class AppConfig:
     mt5: MT5Config = field(default_factory=MT5Config)
@@ -69,6 +93,7 @@ class AppConfig:
     risk: RiskConfig = field(default_factory=RiskConfig)
     dashboard: DashboardConfig = field(default_factory=DashboardConfig)
     news: NewsConfig = field(default_factory=NewsConfig)
+    ai: AIConfig = field(default_factory=AIConfig)
     journal_path: str = "data/journal.sqlite3"
 
 
@@ -119,11 +144,19 @@ def load_config(path: str | Path | None) -> AppConfig:
                 raise ValueError(f"[news] {key} must be one of {sorted(allowed)}, got {news_data[key]!r}")
             news_data[key] = value
 
+    ai_data = dict(data.get("ai", {}))
+    if "effort" in ai_data:
+        effort = str(ai_data["effort"]).strip().lower()
+        if effort not in EFFORT_LEVELS:
+            raise ValueError(f"[ai] effort must be one of {list(EFFORT_LEVELS)}, got {ai_data['effort']!r}")
+        ai_data["effort"] = effort
+
     return AppConfig(
         mt5=MT5Config(**_pick(MT5Config, mt5_data)),
         trading=TradingConfig(**_pick(TradingConfig, trading_data)),
         risk=RiskConfig(**_pick(RiskConfig, dict(data.get("risk", {})))),
         dashboard=DashboardConfig(**_pick(DashboardConfig, dict(data.get("dashboard", {})))),
         news=NewsConfig(**_pick(NewsConfig, news_data)),
+        ai=AIConfig(**_pick(AIConfig, ai_data)),
         journal_path=str(data.get("journal_path", AppConfig.journal_path)),
     )
