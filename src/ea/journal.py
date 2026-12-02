@@ -62,6 +62,14 @@ class Journal:
     def set_json(self, key: str, value: Any) -> None:
         self._set(key, json.dumps(value, default=str))
 
+    def add_ai_tokens(self, month: str, usage: dict[str, int]) -> None:
+        """Running token totals per month (YYYY-MM) for the dashboard."""
+        key = f"ai_tokens_month:{month}"
+        totals = self.get_json(key) or {}
+        for name, value in usage.items():
+            totals[name] = int(totals.get(name, 0)) + int(value or 0)
+        self.set_json(key, totals)
+
     # ---- kill switch (persisted, survives restarts) ----
     def kill_switch(self) -> dict[str, Any] | None:
         raw = self._get("kill_switch")
