@@ -72,12 +72,13 @@ api_key_env = "MAXPLUS_API_KEY"
 model = "claude-opus-5-5"
 effort = "medium"                 # low | medium | high | xhigh | max
 max_tokens = 16000
-timeout_seconds = 180
-max_retries = 2
+timeout_seconds = 300
+max_retries = 0                   # ไม่ยิงซ้ำเอง: ยิงซ้ำหลัง timeout อาจโดนคิดเงินสองครั้ง พลาดรอบนี้ก็รอชั่วโมงหน้า
 structured_output = true          # output_config.format = SIGNAL_JSON_SCHEMA; ปิดถ้า relay ไม่รองรับ
 refusal_fallback = true           # beta server-side fallback; ปิดถ้า relay ไม่รองรับ
 prompt_cache = true               # cache_control ที่ system prompt
 minute_offset = 1                 # รันที่นาที :01 ให้แท่ง M5 ของ :55 ปิดและ snapshot อัปเดต
+market_stale_minutes = 10         # tick ไม่ขยับเกินนี้ = ตลาดปิด (สุดสัปดาห์ วันหยุด ช่วงพักของทองคำ)
 ```
 
 ค่า `effort` ต้องอยู่ในชุดที่อนุญาต ถ้าไม่ใช่ให้ raise `ValueError` เหมือน `[news]` เพื่อกันพิมพ์ผิดแล้วระบบทำงานแบบหลวมๆ
@@ -94,33 +95,43 @@ minute_offset = 1                 # รันที่นาที :01 ให้
   - `refused: bool`, `fallback_used: bool`
 - `AnthropicLLM(cfg: AIConfig, api_key: str, client=None)` สร้าง `anthropic.Anthropic(base_url=..., api_key=..., timeout=..., max_retries=...)`
   - `system` เป็น text block เดียว มี `cache_control: {"type":"ephemeral"}` เมื่อ `prompt_cache`
-  - `output_config = {"effort": cfg.effort}` และเพิ่ม `"format": {"type":"json_schema","schema": SIGNAL_JSON_SCHEMA}` เมื่อ `structured_output`
+  - `output_config = {"effort": cfg.effort}` และเพิ่ม `"format": {"type":"json_schema","schema": <strict schema>}` เมื่อ `structured_output`
+    - **ห้ามส่ง `SIGNAL_JSON_SCHEMA` ตรงๆ** เพราะ structured outputs จะตอบ 400: ต้องมี `additionalProperties: false` ทุก object และไม่รองรับ `minimum`/`maximum`
+    - ให้ทำ strict copy แยก (`STRICT_SIGNAL_SCHEMA`) ส่วนการตรวจ 1–10 ยังอยู่ใน `parse_signals` ตามเดิม
   - ไม่ส่ง `thinking` (opus-5-5 เปิดเองแบบ adaptive)
   - `refusal_fallback = true` → `client.beta.messages.create(..., betas=["server-side-fallback-2026-07-01"], fallbacks="default")` ถ้าไม่ใช่ → `client.messages.create(...)`
   - อ่านเฉพาะ block `type == "text"` แล้วต่อกัน ข้าม thinking block
+    - **ถ้ามี block `type == "fallback"`:** อ่านเฉพาะ text **หลัง fallback block สุดท้าย** เพราะก่อนหน้านั้นเป็นคำตอบครึ่งเดียวของโมเดลที่ปฏิเสธ
+    - `fallback_used` ดูจาก entry `type == "fallback_message"` ใน `usage.iterations`
 - ข้อผิดพลาดของ SDK (เช่น `APIConnectionError`, `RateLimitError`, `APIStatusError`, `AuthenticationError`) **ไม่จับใน client** แต่ส่งต่อให้ worker จับ
 - **ห้าม log key** และข้อความ error ต้องไม่มี header
 
 ### 5.3 รอบ AI: `ea/worker.py` → `AIWorker.run_cycle(now) -> CycleResult`
 
 ลำดับ (ข้ามก่อนเรียก AI ทุกกรณีที่เป็นไปได้ เพื่อไม่ให้เสียเงิน):
-1. ถ้า `ai.enabled = false` หรือไม่มี key → `SKIPPED: ai disabled / no api key`
+1. ถ้า `ai.enabled = false` หรือไม่มี key → ไม่เขียนแถวลง journal ทุกชั่วโมง (กันขยะ) อัปเดตเฉพาะ `ai_cycle_latest` ให้แดชบอร์ดแสดง badge `AI: ปิดอยู่` (เทา) หรือ `AI: ไม่มี key` (ส้ม)
 2. ถ้า Kill switch เปิด → `SKIPPED: kill switch`
 3. ถ้า daily loss ถึงเพดาน → `SKIPPED: daily loss` (เช็กจาก `account_status()` เทียบ `max_daily_loss_pct`)
 4. ถ้าเปิดไม้ครบ `max_open_positions` แล้ว หรือ heat + `risk_per_trade_pct` > `max_portfolio_heat_pct` → `SKIPPED: portfolio full`
-5. `symbols = service.tradeable_symbols()` ถ้าว่าง → `SKIPPED: no tradeable symbols` (เพราะปฏิทินใช้ไม่ได้หรือทุกตัวติดช่วงห้าม)
-6. สร้าง prompt:
+5. ถ้ามีโพซิชันที่ไม่มี SL → `SKIPPED: position without SL` เพราะ engine จะปฏิเสธทุกไม้อยู่แล้ว
+6. `symbols = service.tradeable_symbols()` แล้วตัดออกต่อ:
+   - สัญลักษณ์ที่ `trade_allowed = false`
+   - สัญลักษณ์ที่มีโพซิชันอยู่แล้ว เมื่อ `one_position_per_symbol = true`
+   - **สัญลักษณ์ที่ตลาดปิด:** tick ล่าสุดเก่ากว่า `market_stale_minutes` (สุดสัปดาห์ วันหยุด ช่วงพักของทองคำ)
+
+   ถ้าเหลือว่าง → `SKIPPED: no tradeable symbols` และใส่เหตุผลหลักในข้อความ (เช่น "market closed", "news blackout", "calendar unavailable")
+7. สร้าง prompt:
    - `system = SYSTEM_PROMPT` (คงที่ cache ได้)
    - `user = build_user_prompt([market_snapshot(symbols)], portfolio_summary())` โดย `market_snapshot` ต่อท้ายปฏิทินข่าวอยู่แล้ว
-7. เรียก `llm.complete()` ถ้ามี exception ของ SDK หรือ timeout → `FAILED: <ชนิด error>`
-8. ถ้า `refused` → `FAILED: refusal`
-9. `parse_signals(text)`:
+8. เรียก `llm.complete()` **ใน background thread** (ดู §5.5) ถ้ามี exception ของ SDK หรือ timeout → `FAILED: <ชนิด error>`
+9. ถ้า `refused` → `FAILED: refusal`
+10. `parse_signals(text)`:
    - ถ้าไม่มีสัญญาณที่ถูกต้องเลยและมี error → `FAILED: invalid output`
    - **ทิ้งสัญญาณของสัญลักษณ์ที่ไม่อยู่ใน `symbols`** (บันทึกเป็น error ของรอบ)
    - ถ้ามีสัญญาณซ้ำสัญลักษณ์เดียวกัน ใช้ตัวแรก
-10. ส่ง BUY/SELL ทุกตัวเข้า `service.submit_signal()` ตามลำดับ ส่วน HOLD ก็ส่งด้วยเพื่อให้ journal บันทึกเหตุผล (engine คืน HOLD)
+11. ส่ง BUY/SELL ทุกตัวเข้า `service.submit_signal()` ตามลำดับ ส่วน HOLD ก็ส่งด้วยเพื่อให้ journal บันทึกเหตุผล (engine คืน HOLD)
     สัญญาณที่สองอาจโดนปฏิเสธเพราะสัญญาณแรกทำให้ heat เต็ม ซึ่งถูกต้อง เพราะ Risk Engine เป็นตัวตัดสิน
-11. `OK: n signals, k approved`
+12. `OK: n signals, k approved`
 
 ### 5.4 กันเรียกซ้ำในชั่วโมงเดียว (รวมหลังรีสตาร์ท)
 
@@ -134,9 +145,13 @@ minute_offset = 1                 # รันที่นาที :01 ให้
 
 - ทุกรอบ (30 วิ) ทำตามลำดับ แต่ละขั้นมี try ของตัวเอง ขั้นหนึ่งล้มต้องไม่ทำให้ขั้นอื่นหยุด:
   1. `run_news_guard()`
-  2. `ai_worker.maybe_run(now)`
+  2. `ai_worker.tick(now)`
   3. `publish_status()`
-- `maybe_run` เรียก `run_cycle` เมื่อถึงเวลาตาม §5.4
+- **การเรียก Claude ห้าม block ลูป 30 วิ** เพราะ Opus อาจใช้ 1–3 นาที ถ้า block จะทำให้ heartbeat ค้าง และช่วง 10 นาทีก่อนข่าวอาจหลุดไปทั้งช่วง
+  - `tick()` บน main thread: ถึงเวลาตาม §5.4 → ทำขั้น 1–7 (อ่าน MT5 และสร้าง prompt) แล้วส่ง `llm.complete` ไปรันใน **background thread** (ทีละงานเดียว)
+  - `tick()` รอบถัดๆ ไป: ถ้างานเสร็จแล้ว ทำขั้น 9–12 **บน main thread** (`submit_signal` ใช้ MT5 ซึ่งห้ามเรียกจากสอง thread)
+  - ถ้ายังมีงานค้าง ไม่เริ่มงานใหม่
+  - **ตรวจราคาก่อนส่งสัญญาณ:** ราคาที่ AI เห็นอาจผ่านมาหลายนาทีแล้ว แต่ด่าน `STALE_ENTRY` (entry ต้องห่างราคาจริงไม่เกิน 0.5 ATR) และราคาจริงตอนส่ง จะจัดการให้เอง
 - `ea-cli monitor` เดิมยังอยู่ ใช้เมื่อไม่ต้องการ AI
 - **ห้ามรัน `worker` กับ `monitor` พร้อมกัน** (README เตือน) ตัวกันซ้ำ §5.4 ช่วยกันรอบ AI ซ้ำได้อยู่แล้ว
 
@@ -189,7 +204,16 @@ minute_offset = 1                 # รันที่นาที :01 ให้
 - ข้อความสรุปสั้นใน rationale ของ `AI_CYCLE`
 - หน้าตาการ์ด token ในแดชบอร์ด ให้ใช้รูปแบบเดียวกับการ์ดเดิม
 
-## 7. การตัดสินใจของผู้เขียน (ตรวจได้)
+## 7. การตัดสินใจของผู้เขียนหลังการตรวจ (ตรวจได้)
+
+- เรียก Claude ใน background thread แต่อ่าน MT5 และส่งสัญญาณบน main thread (§5.5) เพื่อให้ NewsGuard และ heartbeat ไม่ค้าง
+- `max_retries = 0` และ `timeout = 300` วิ: ไม่ยิงซ้ำเองเพราะอาจโดนคิดเงินสองครั้ง พลาดก็รอชั่วโมงหน้า
+- ตลาดปิด = tick เก่ากว่า 10 นาที ให้ตัดสัญลักษณ์นั้นออก ถ้าไม่เหลือเลยก็ข้ามรอบ
+- ตัดสัญลักษณ์ที่ถือโพซิชันอยู่แล้วหรือเทรดไม่ได้ออกก่อนสร้าง prompt และข้ามทั้งรอบถ้ามีไม้ไม่มี SL
+- AI ปิดอยู่หรือไม่มี key → badge เทาหรือส้ม และไม่เขียนแถวลง journal ทุกชั่วโมง
+- ใช้ schema แบบ strict สำหรับ structured outputs และอ่าน text หลัง fallback block สุดท้าย
+
+## 8. การตัดสินใจของผู้เขียน (ร่างแรก)
 
 - ใช้ `claude-opus-5-5` และ effort `medium` เป็นค่าเริ่มต้น (ผู้ใช้รับแนวทาง A กับโมเดลที่แนะนำ)
 - เปิด refusal fallback แบบ `"default"` เป็นค่าเริ่มต้น และปิดได้ถ้า relay ไม่รองรับ
