@@ -177,6 +177,53 @@ class AIWorker:
         return CycleResult("OK", f"{len(kept)} signals, {approved} approved", signals=len(kept),
                            approved=approved, errors=tuple(errors), **meta)
 
+    # ------------------------------------------------------------------ scheduling
+    def tick(self, now: datetime) -> CycleResult | None:
+        """Called every loop iteration (~30 s) on the main thread.
+
+        1. watch prices (market-open detection);
+        2. if the background model call finished, apply it here and return the result;
+        3. otherwise, once per UTC hour after `minute_offset`, prepare and either record a
+           skip or start the model call in the background. Returns None when nothing finished.
+        """
+        for symbol in self.service.trading.watchlist:
+            try:
+                self.watch.observe(symbol, self.service.gw.tick(symbol), now)
+            except Exception:
+                pass  # a missing quote just means "not seen moving"
+
+        if self._pending is not None:
+            prepared, future = self._pending
+            if not future.done():
+                return None
+            self._pending = None
+            try:
+                outcome: LLMResult | BaseException = future.result()
+            except Exception as exc:
+                outcome = exc
+            result = self.finish(prepared, outcome, now)
+            self.record(result, now)
+            return result
+
+        hour = now.strftime("%Y-%m-%dT%H")
+        journal = self.service.journal
+        if now.minute < self.cfg.minute_offset or journal.get_json("ai_cycle_last_hour") == hour:
+            return None
+        journal.set_json("ai_cycle_last_hour", hour)  # before calling: an exception must not cause a re-call
+        prepared = self.prepare(now)
+        if isinstance(prepared, CycleResult):
+            self.record(prepared, now)
+            return prepared
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ai-call")
+        future = self._executor.submit(self.llm.complete, prepared.system, prepared.user)  # type: ignore[union-attr]
+        self._pending = (prepared, future)
+        return None
+
+    def close(self) -> None:
+        if self._executor is not None:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+
     # ------------------------------------------------------------------ run / record
     def run_cycle(self, now: datetime) -> CycleResult:
         """Synchronous cycle (tests, manual runs). The worker loop uses tick()."""

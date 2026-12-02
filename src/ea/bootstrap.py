@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from ea.config import AppConfig, load_config
@@ -10,6 +11,18 @@ from ea.journal import Journal
 from ea.news.calendar import CalendarService
 from ea.news.sources import ForexFactoryCalendar, MT5FileCalendar, default_mt5_calendar_path
 from ea.service import TradingService
+from ea.worker import AIWorker
+
+
+def build_ai_worker(cfg: AppConfig, service: TradingService) -> AIWorker:
+    """The key is read from the environment only; without it the worker runs with no AI cycle."""
+    key = os.environ.get(cfg.ai.api_key_env) or None
+    llm = None
+    if cfg.ai.enabled and key:
+        from ea.llm.client import AnthropicLLM
+
+        llm = AnthropicLLM(cfg.ai, key)
+    return AIWorker(service, llm, cfg.ai, cfg.risk, api_key_present=key is not None)
 
 
 def build_calendar(cfg: AppConfig) -> CalendarService | None:

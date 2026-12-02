@@ -288,3 +288,161 @@ def test_market_watch_needs_a_change_within_window():
 def test_cycle_result_is_json_friendly():
     r = CycleResult("OK", "1 signals, 1 approved", ("EURUSD",), 1, 1, "m", "req", {"input_tokens": 1}, ("e",))
     assert json.loads(json.dumps(r.to_dict()))["symbols"] == ["EURUSD"]
+
+
+# ---------------------------------------------------------------- Task 4: scheduling, background call, worker loop
+import threading  # noqa: E402
+import time  # noqa: E402
+
+
+def at(h, m, s=0, day=3):
+    return datetime(2026, 12, day, h, m, s, tzinfo=timezone.utc)
+
+
+def drain(worker, now, timeout=3.0):
+    """Tick until the background call's result is applied (it runs on this thread)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        res = worker.tick(now)
+        if res is not None:
+            return res
+        time.sleep(0.01)
+    raise AssertionError("background cycle did not finish")
+
+
+class BlockingLLM(FakeLLM):
+    def __init__(self):
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def complete(self, system, user):
+        self.started.set()
+        assert self.release.wait(5), "test never released the call"
+        return super().complete(system, user)
+
+
+def test_runs_once_per_hour_after_minute_offset():
+    w, svc, gw, llm = make()
+    assert w.tick(at(10, 0, 30)) is None and llm.calls == []
+    assert w.tick(at(10, 1)) is None  # started in the background
+    assert drain(w, at(10, 1, 30)).status == "OK"
+    assert w.tick(at(10, 30)) is None and len(llm.calls) == 1
+    w.tick(at(11, 1))
+    assert drain(w, at(11, 1, 30)).status == "OK" and len(llm.calls) == 2
+
+
+def test_hour_guard_survives_restart(tmp_path):
+    path = tmp_path / "j.sqlite3"
+    for attempt in range(2):
+        gw = FakeGateway()
+        svc = TradingService(gw, RiskConfig(), TradingConfig(watchlist=WATCH), Journal(path), clock=lambda: NOW)
+        llm = FakeLLM()
+        w = AIWorker(svc, llm, AIConfig(), RiskConfig(), watch=OpenWatch())
+        if attempt == 0:
+            w.tick(at(10, 1))
+            drain(w, at(10, 2))
+            assert len(llm.calls) == 1
+        else:
+            assert w.tick(at(10, 5)) is None and llm.calls == []  # same hour after restart: no second call
+
+
+def test_skipped_cycle_counts_as_ran():
+    w, svc, gw, llm = make()
+    sat = at(10, 1, day=5)
+    assert w.tick(sat).reason == "weekend"
+    assert w.tick(at(10, 2, day=5)) is None
+    assert len([r for r in svc.journal.recent_decisions() if r["signal"]["action"] == "AI_CYCLE"]) == 1
+
+
+def test_call_runs_in_background_and_applies_on_main_thread():
+    llm = BlockingLLM()
+    w, svc, gw, _ = make(llm=llm)
+    main = threading.get_ident()
+    submit_threads = []
+    original = svc.submit_signal
+
+    def spy(signal):
+        submit_threads.append(threading.get_ident())
+        return original(signal)
+
+    svc.submit_signal = spy
+    assert w.tick(at(10, 1)) is None
+    assert llm.started.wait(2)
+    assert w.tick(at(10, 1, 30)) is None  # still thinking: the 30-second loop is not blocked
+    llm.release.set()
+    res = drain(w, at(10, 2))
+    assert res.status == "OK" and submit_threads == [main]
+
+
+def test_pending_call_blocks_next_hour_start():
+    llm = BlockingLLM()
+    w, svc, gw, _ = make(llm=llm)
+    w.tick(at(10, 1))
+    assert llm.started.wait(2)
+    assert w.tick(at(11, 1)) is None and len(llm.calls) == 0  # no second call while one is pending
+    llm.release.set()
+    assert drain(w, at(11, 1, 30)).status == "OK" and len(llm.calls) == 1
+
+
+def test_worker_loop_steps_are_isolated(capsys):
+    from ea.cli import run_worker
+
+    class Svc:
+        published = 0
+
+        def run_news_guard(self):
+            raise RuntimeError("guard down")
+
+        def publish_status(self):
+            Svc.published += 1
+            return {"account": {"equity": 1.0}, "portfolio": {"heat_pct": 0.0}}
+
+    class Ai:
+        def tick(self, now):
+            raise RuntimeError("ai down")
+
+    run_worker(Svc(), Ai(), interval=0, iterations=2)
+    err = capsys.readouterr().err
+    assert Svc.published == 2 and err.count("guard down") == 2 and err.count("ai down") == 2
+
+
+def test_worker_loop_prints_cycle_results(capsys):
+    from ea.cli import run_worker
+
+    class Svc:
+        def run_news_guard(self):
+            return []
+
+        def publish_status(self):
+            return {"account": {"equity": 1.0}, "portfolio": {"heat_pct": 0.0}}
+
+    class Ai:
+        def tick(self, now):
+            return CycleResult("SKIPPED", "weekend")
+
+    run_worker(Svc(), Ai(), interval=0, iterations=1)
+    assert "AI SKIPPED: weekend" in capsys.readouterr().out
+
+
+def test_build_ai_worker_without_key_is_no_key(monkeypatch):
+    from ea.bootstrap import build_ai_worker
+    from ea.config import AppConfig
+
+    monkeypatch.delenv("MAXPLUS_API_KEY", raising=False)
+    w, svc, gw, _ = make()
+    worker = build_ai_worker(AppConfig(), svc)
+    assert worker.llm is None and not worker.api_key_present
+    assert worker.prepare(NOW).status == "NO_KEY"
+
+
+def test_build_ai_worker_with_key_uses_relay(monkeypatch):
+    pytest.importorskip("anthropic")
+    from ea.bootstrap import build_ai_worker
+    from ea.config import AppConfig
+    from ea.llm.client import AnthropicLLM
+
+    monkeypatch.setenv("MAXPLUS_API_KEY", "ccsk-test")
+    w, svc, gw, _ = make()
+    worker = build_ai_worker(AppConfig(), svc)
+    assert isinstance(worker.llm, AnthropicLLM) and worker.api_key_present
