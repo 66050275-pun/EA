@@ -8,6 +8,7 @@
   ea-cli decisions [N]              recent journal entries
   ea-cli monitor [--interval 30]    publish status snapshots for the dashboard (runs until Ctrl+C)
   ea-cli calendar                   economic calendar health, blackouts now, next 24h, symbol legs
+  ea-cli ai-check                   test the AI relay (models, one ping, unsupported features); no MT5 needed
   ea-cli worker [--interval 30]     24/7 loop: news guard + hourly AI cycle + dashboard snapshots
                                     (run this OR monitor, never both)
 """
@@ -73,6 +74,26 @@ def run_monitor(service, interval: float, iterations: int | None = None) -> None
     run_worker(service, None, interval, iterations)
 
 
+def _ai_check(config_path: str) -> int:
+    import os
+
+    from ea.config import load_config
+    from ea.llm.check import ai_check
+
+    cfg = load_config(config_path if Path(config_path).exists() else None).ai
+    key = os.environ.get(cfg.api_key_env) or None
+
+    def make_llm(c):
+        from ea.llm.client import AnthropicLLM
+
+        return AnthropicLLM(c, key)
+
+    ok, lines = ai_check(cfg, key, make_llm)
+    for line in lines:
+        print(line)
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     from ea.bootstrap import build_service
 
@@ -92,11 +113,15 @@ def main(argv: list[str] | None = None) -> int:
     p_dec = sub.add_parser("decisions")
     p_dec.add_argument("limit", nargs="?", type=int, default=10)
     sub.add_parser("calendar")
+    sub.add_parser("ai-check")
     p_work = sub.add_parser("worker")
     p_work.add_argument("--interval", type=float, default=30.0, help="seconds between loop iterations")
     p_mon = sub.add_parser("monitor")
     p_mon.add_argument("--interval", type=float, default=30.0, help="seconds between snapshots")
     args = parser.parse_args(argv)
+
+    if args.cmd == "ai-check":  # does not touch MT5
+        return _ai_check(args.config)
 
     service, gateway = build_service(args.config)
     try:

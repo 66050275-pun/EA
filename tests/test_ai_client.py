@@ -154,3 +154,94 @@ def test_real_sdk_sends_expected_http_request():
     assert beta["body"]["fallbacks"] == "default" and "fallbacks" not in plain["body"]
     assert beta["body"]["output_config"]["format"]["type"] == "json_schema"
     assert beta["body"]["system"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+# ---------------------------------------------------------------- Task 5: ai-check
+from ea.llm.check import ai_check  # noqa: E402
+from ea.llm.client import LLMResult  # noqa: E402
+
+PING_OK = '{"signals": [{"symbol": "TEST", "action": "HOLD", "entry": null, "stop_loss": null, "take_profit": null, "confidence": 1, "rationale": "ping"}]}'
+
+
+class CheckLLM:
+    def __init__(self, cfg, fail_when=lambda cfg: False, models=("claude-opus-5-5", "claude-haiku-5-5")):
+        self.cfg, self.fail_when, self.models = cfg, fail_when, models
+
+    def list_models(self):
+        return list(self.models)
+
+    def complete(self, system, user):
+        if self.fail_when(self.cfg):
+            class BadRequestError(Exception):
+                status_code = 400
+            raise BadRequestError("rejected ccsk-secret")
+        return LLMResult(PING_OK, "end_turn", self.cfg.model, "req_9", LLMUsage(50, 20, 0, 0), False, False)
+
+
+def test_ai_check_without_key():
+    ok, lines = ai_check(AIConfig(), None, lambda c: CheckLLM(c))
+    assert not ok and lines == ["no API key: set the MAXPLUS_API_KEY environment variable"]
+
+
+def test_ai_check_reports_models_and_ping():
+    ok, lines = ai_check(AIConfig(), "ccsk-x", lambda c: CheckLLM(c))
+    text = "\n".join(lines)
+    assert ok
+    assert "models: claude-opus-5-5, claude-haiku-5-5" in text and "claude-opus-5-5: available" in text
+    assert "ping: stop_reason=end_turn model=claude-opus-5-5" in text and "TEST signal parsed: yes" in text
+
+
+def test_ai_check_flags_model_missing_from_relay():
+    ok, lines = ai_check(replace(AIConfig(), model="claude-opus-9"), "ccsk-x", lambda c: CheckLLM(c))
+    assert "claude-opus-9: NOT in the relay's model list" in "\n".join(lines)
+
+
+def test_ai_check_suggests_disabling_unsupported_feature():
+    ok, lines = ai_check(AIConfig(), "ccsk-x", lambda c: CheckLLM(c, fail_when=lambda cfg: cfg.refusal_fallback))
+    assert not ok
+    assert "ping failed: BadRequestError (HTTP 400)" in lines
+    assert "set refusal_fallback = false in [ai]" in lines
+
+
+def test_ai_check_disables_features_cumulatively():
+    fails = lambda cfg: cfg.refusal_fallback or cfg.structured_output  # noqa: E731
+    ok, lines = ai_check(AIConfig(), "ccsk-x", lambda c: CheckLLM(c, fail_when=fails))
+    assert "set refusal_fallback = false in [ai]" in lines and "set structured_output = false in [ai]" in lines
+    assert "set prompt_cache = false in [ai]" not in lines
+
+
+def test_ai_check_never_prints_key():
+    ok, lines = ai_check(AIConfig(), "ccsk-secret", lambda c: CheckLLM(c, fail_when=lambda cfg: True))
+    assert not ok and "ccsk-secret" not in "\n".join(lines)
+    assert lines[-1] == "the relay rejected every feature combination: check the key, model and base_url"
+
+
+def test_ai_check_auth_failure_points_at_the_key_without_feature_retries():
+    calls = []
+
+    class AuthenticationError(Exception):
+        status_code = 401
+
+    class AuthFail(CheckLLM):
+        def complete(self, system, user):
+            calls.append(self.cfg)
+            raise AuthenticationError("bad key")
+
+    ok, lines = ai_check(AIConfig(), "ccsk-x", lambda c: AuthFail(c))
+    assert not ok and len(calls) == 1
+    assert lines[-1] == "the relay rejected the API key: check MAXPLUS_API_KEY"
+
+
+def test_ai_check_auth_error_during_feature_retries_does_not_crash():
+    class BadRequestError(Exception):
+        status_code = 400
+
+    class AuthenticationError(Exception):
+        status_code = 401
+
+    class Mixed(CheckLLM):
+        def complete(self, system, user):
+            raise (BadRequestError if self.cfg.refusal_fallback else AuthenticationError)("x")
+
+    ok, lines = ai_check(AIConfig(), "ccsk-x", lambda c: Mixed(c))
+    assert not ok and lines[-1] == "the relay rejected every feature combination: check the key, model and base_url"
