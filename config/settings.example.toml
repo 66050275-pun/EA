@@ -81,7 +81,8 @@ correlation_threshold = 0.8
 max_correlated_risk_pct = 2.0
 commission_per_lot = 0.0     # round-trip commission per 1.0 lot, account currency
 
-# Symbols whose base and profit currency are equal (indices, some CFDs) count as
-# their own asset by default. Override to map them onto currencies explicitly.
+# Symbols whose base and profit currency are equal: metals/crypto are inferred from the
+# name (XAUUSD -> XAU/USD, BTCUSD -> BTC/USD). Indices and other CFDs count as their own
+# asset unless mapped here. Check the result with `ea-cli calendar` ("legs").
 [risk.exposure_overrides]
 US30 = [["US30", 1], ["USD", -1]]

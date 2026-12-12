@@ -524,3 +524,39 @@ def test_missing_sdk_does_not_crash_the_worker(monkeypatch):
     worker = build_ai_worker(AppConfig(), svc)
     res = worker.prepare(NOW)
     assert (res.status, res.reason) == ("DISABLED", 'anthropic SDK not installed: pip install -e ".[ai]"')
+
+
+# ---------------------------------------------------------------- stale chart history (MT5 never downloaded recent bars)
+class StaleHistoryGateway(FakeGateway):
+    def __init__(self, stale=("EURUSD",)):
+        super().__init__()
+        self.stale = set(stale)
+
+    def candles(self, symbol, timeframe, count):
+        bars = super().candles(symbol, timeframe, count)
+        if symbol in self.stale:
+            return [replace(b, time=b.time - timedelta(days=280)) for b in bars]
+        return bars
+
+
+def test_stale_chart_history_symbol_is_excluded_and_noted():
+    w, svc, gw, llm = make(gw=StaleHistoryGateway())
+    prepared = w.prepare(NOW)
+    assert prepared.symbols == ("GBPUSD", "XAUUSD")
+    assert prepared.notes == ("EURUSD: chart history is stale (open an M5 chart in MT5), skipped",)
+    res = cycle(w)
+    assert any("EURUSD: chart history is stale" in e for e in res.errors)
+
+
+def test_all_stale_history_skips_without_calling_the_llm():
+    w, svc, gw, llm = make(gw=StaleHistoryGateway(stale=WATCH))
+    res = cycle(w)
+    assert (res.status, res.reason) == ("SKIPPED", "no tradeable symbols (stale chart history)") and llm.calls == []
+
+
+def test_snapshot_warns_when_chart_history_is_stale():
+    w, svc, gw, llm = make(gw=StaleHistoryGateway())
+    text = svc.market_snapshot(["EURUSD", "GBPUSD"])
+    assert text.count("warning: chart history is stale") == 1
+    assert "if bars" not in text and "(last bar 2026-02-" in text and "open an M5 chart for EURUSD" in text
+    assert svc.chart_is_fresh("GBPUSD", 10) and not svc.chart_is_fresh("EURUSD", 10)

@@ -32,6 +32,9 @@ from ea.news.guard import GuardAction, NewsGuard
 from ea.news.models import Blackout, CalendarSnapshot
 
 
+_TF_MINUTES = {"M1": 1, "M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240, "D1": 1440}
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -285,6 +288,23 @@ class TradingService:
         return payload
 
     # ------------------------------------------------------------ market data
+    def chart_is_fresh(self, symbol: str, extra_minutes: float = 10) -> bool:
+        """Does the terminal's bar history reach the live tick? (both are broker server time)
+
+        MT5 serves whatever history it has cached; until a chart is opened it can be months old."""
+        bars = self.gw.candles(symbol, self.trading.timeframe, 1)
+        if not bars:
+            return False
+        lag = (self.gw.tick(symbol).time - bars[-1].time).total_seconds() / 60
+        return lag <= 2 * _TF_MINUTES.get(self.trading.timeframe, 5) + extra_minutes
+
+    def _stale_warning(self, symbol: str, bars: list, tick: Any) -> str:
+        if self.chart_is_fresh(symbol):
+            return ""
+        last = f"{bars[-1].time:%Y-%m-%d %H:%M}" if bars else "none"
+        return (f"\nwarning: chart history is stale (last bar {last}, live tick {tick.time:%Y-%m-%d %H:%M}): "
+                f"open an M5 chart for {symbol} in MT5")
+
     def market_snapshot(self, symbols: Iterable[str] | None = None) -> str:
         out = []
         for symbol in symbols or self.trading.watchlist:
@@ -301,6 +321,7 @@ class TradingService:
                     spread=tick.spread,
                 )
                 + f"\nlive bid {tick.bid} ask {tick.ask}"
+                + self._stale_warning(symbol, bars, tick)
             )
         if self.calendar is not None:
             out.append(

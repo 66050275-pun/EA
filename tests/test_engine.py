@@ -217,3 +217,22 @@ def test_calendar_unavailable_rejects_new_trades_but_hold_is_still_hold():
     assert d.rejections[0].message == "economic calendar unavailable; new trades blocked"
     hold = TradeSignal("EURUSD", Action.HOLD, confidence=3)
     assert engine().evaluate(hold, market("EURUSD"), portfolio(calendar_unavailable=True)).status is Status.HOLD
+
+
+# ---------------------------------------------------------------- exposure legs inferred from the symbol name
+@pytest.mark.parametrize("symbol, base, profit, legs", [
+    ("XAUUSD", "USD", "USD", (("XAU", 1), ("USD", -1))),      # broker reports base=USD for gold
+    ("BTCUSD", "USD", "USD", (("BTC", 1), ("USD", -1))),
+    ("XAUUSDm", "USD", "USD", (("XAU", 1), ("USD", -1))),     # broker suffix
+    ("XAGUSD.r", "USD", "USD", (("XAG", 1), ("USD", -1))),
+    ("ETHUSD", "ETH", "USD", (("ETH", 1), ("USD", -1))),      # broker data already right: unchanged
+    ("XAUUSD", "XAU", "USD", (("XAU", 1), ("USD", -1))),
+    ("US30", "USD", "USD", (("US30", 1),)),                    # index: no guess
+    ("EURUSD", "EUR", "USD", (("EUR", 1), ("USD", -1))),
+])
+def test_exposure_legs_infers_metal_and_crypto_quote(symbol, base, profit, legs):
+    assert exposure_legs(symbol, base, profit) == legs
+
+
+def test_exposure_override_still_wins_over_inference():
+    assert exposure_legs("XAUUSD", "USD", "USD", {"XAUUSD": [["GOLD", 1]]}) == (("GOLD", 1),)

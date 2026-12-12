@@ -88,6 +88,7 @@ class Prepared:
     system: str
     user: str
     symbols: tuple[str, ...]
+    notes: tuple[str, ...] = ()  # symbols dropped for data problems, reported in the cycle's errors
 
 
 class AIWorker:
@@ -151,9 +152,14 @@ class AIWorker:
             symbols = [s for s in symbols if self.watch.is_open(s, now, cfg.market_stale_minutes)]
             if not symbols:
                 return CycleResult("SKIPPED", "no tradeable symbols (market closed)")
+            stale = [s for s in symbols if not self.service.chart_is_fresh(s, cfg.market_stale_minutes)]
+            symbols = [s for s in symbols if s not in stale]
+            notes = tuple(f"{s}: chart history is stale (open an M5 chart in MT5), skipped" for s in stale)
+            if not symbols:
+                return CycleResult("SKIPPED", "no tradeable symbols (stale chart history)", errors=notes)
 
             user = build_user_prompt([self.service.market_snapshot(symbols)], self.service.portfolio_summary())
-            return Prepared(SYSTEM_PROMPT, user, tuple(symbols))
+            return Prepared(SYSTEM_PROMPT, user, tuple(symbols), notes)
         except Exception as exc:  # MT5 hiccup etc.: record and try again next hour
             return CycleResult("FAILED", _reason(exc))
 
@@ -179,7 +185,7 @@ class AIWorker:
 
         allowed = set(prepared.symbols)
         seen: set[str] = set()
-        errors = list(parsed.errors)
+        errors = [*prepared.notes, *parsed.errors]
         kept = []
         for signal in parsed.signals:
             if signal.symbol not in allowed:
