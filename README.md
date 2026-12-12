@@ -65,14 +65,20 @@ AI เสนอได้แค่ทิศทาง จุด Entry / SL / TP �
 ## ติดตั้ง (Windows / Windows Server)
 
 1. ติดตั้ง **MT5** แล้วล็อกอิน **บัญชีเดโม** จากนั้นเปิด *Tools → Options → Expert Advisors → Allow algorithmic trading* และกดปุ่ม **Algo Trading** บนแถบเครื่องมือ
-2. ติดตั้ง Python 3.11 ขึ้นไป แล้วรัน:
+2. ติดตั้ง Python 3.11 ขึ้นไป **แบบ 64-bit** (แนะนำ 3.12) และ Git (`winget install Git.Git`) แล้วรันใน PowerShell:
    ```powershell
-   cd EA
+   cd C:\
+   git clone -b main https://github.com/66050275-pun/EA.git
+   cd C:\EA
    python -m venv .venv
-   .venv\Scripts\activate
-   pip install -e ".[mt5,dev]"
+   .venv\Scripts\python.exe -m pip install --upgrade pip
+   .venv\Scripts\python.exe -m pip install -e ".[mt5,dashboard,ai]"
    copy config\settings.example.toml config\settings.toml
    ```
+   - **ต้องรันในโฟลเดอร์ `C:\EA` เสมอ:** PowerShell แบบ Administrator เริ่มที่ `C:\WINDOWS\system32` ถ้ารันที่นั่นจะขึ้น error "does not appear to be a Python project"
+   - **การใช้คำสั่ง `ea-cli`:** ใช้แบบเต็ม `.venv\Scripts\ea-cli.exe ...` หรือ activate ก่อนด้วย `.venv\Scripts\Activate.ps1` (ทุกครั้งที่เปิด PowerShell ใหม่) แล้วจึงพิมพ์ `ea-cli ...`
+     - ถ้าขึ้น "running scripts is disabled" ให้รัน `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` ครั้งเดียว
+     - ถ้าขึ้น "ea-cli is not recognized" แปลว่ายังไม่ได้ activate หรือการติดตั้งยังไม่สำเร็จ
 3. แก้ `config/settings.toml` ให้ `watchlist` ใช้ **ชื่อสัญลักษณ์ตามโบรกเกอร์** (บางโบรกเกอร์มีคำต่อท้าย เช่น `EURUSDm`) และแนะนำให้ตั้ง `journal_path` เป็น path เต็ม
 4. (ไม่บังคับ) ตั้ง environment variable `MT5_LOGIN`, `MT5_PASSWORD`, `MT5_SERVER` ถ้าไม่ตั้ง ระบบจะใช้บัญชีที่ล็อกอินอยู่ใน Terminal ทั้งนี้ **อย่าใส่รหัสผ่านในไฟล์ config**
 
@@ -181,15 +187,19 @@ ea-dashboard --config data/demo.toml
 
 ### ติดตั้งบน VPS
 
-1. เปิด **MetaEditor** (กด F4 ใน MT5) → เปิดไฟล์ `mql5/EA_CalendarExport.mq5` → **Compile** (F7) ต้องไม่มี error
-2. ใน MT5: หน้าต่าง **Navigator → Services** → คลิกขวา **Add Service** → เลือก `EA_CalendarExport` → **Start**
-3. รอประมาณ 1 นาที แล้วรัน:
+1. **คัดลอกไฟล์เข้าโฟลเดอร์ข้อมูลของ MT5:** MT5 แสดงเฉพาะโปรแกรมที่อยู่ในโฟลเดอร์ของมันเอง
+   - ใน MT5 เลือก **File → Open Data Folder** แล้วเข้าไปที่ `MQL5\Services`
+   - คัดลอก `C:\EA\mql5\EA_CalendarExport.mq5` มาวางที่นั่น
+2. **คอมไพล์:** เปิด **MetaEditor** (กด F4 ใน MT5) → ใน Navigator ของ MetaEditor เปิด **Services** → ดับเบิลคลิก `EA_CalendarExport.mq5` → **Compile** (F7) แท็บ Errors ต้องขึ้น 0 errors
+3. **เปิด Service:** ใน MT5 กด Ctrl+N เพื่อเปิด **Navigator** → คลิกขวา **Services** → **Refresh** → คลิกขวา `EA_CalendarExport` → **Add Service** → OK → คลิกขวารายการที่เพิ่งเพิ่ม → **Start**
+   - แท็บ Journal (Ctrl+T) ต้องขึ้น `EA_CalendarExport started`
+4. รอประมาณ 1 นาที แล้วรัน:
    ```powershell
    ea-cli calendar
    ```
    ต้องเห็น `"status": "ok_mt5"`, ข่าวใน `next_24h` **หลายรายการ** (วันทำการปกติมีหลายสิบข่าว ถ้ามีแค่ 1–2 รายการแปลว่า Service ทำงานไม่ถูก) และ `legs` ของแต่ละสัญลักษณ์
    **ให้เช็กว่า XAUUSD และ BTCUSD มี `["USD", -1]`** ถ้าโบรกเกอร์ตั้งชื่อสกุลเงินไม่ตรง ให้เพิ่มใน `[risk.exposure_overrides]`
-4. ให้ `ea-cli monitor` รันค้างไว้ เพราะตัวจัดการไม้ก่อนข่าวทำงานในลูปนี้ (ทุก 30 วิ)
+5. ให้ `ea-cli monitor` รันค้างไว้ เพราะตัวจัดการไม้ก่อนข่าวทำงานในลูปนี้ (ทุก 30 วิ)
 
 ถ้าเห็น `"status": "fallback_forexfactory"` แปลว่า Service ใน MT5 ไม่ทำงาน ระบบใช้ข้อมูลสำรองอยู่ ซึ่งไม่มีค่าจริงของข่าว
 ถ้าเห็น `"unavailable"` แปลว่าไม่มีข้อมูลข่าวเลย และระบบจะไม่เปิดไม้ใหม่จนกว่าจะแก้
