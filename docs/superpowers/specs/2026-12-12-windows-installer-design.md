@@ -20,6 +20,13 @@
   - ดาวน์โหลด `installer/install.ps1` ล่าสุดจาก branch `main` แล้วรันด้วย `powershell -NoProfile -ExecutionPolicy Bypass`
   - ถ้าวางไว้ข้าง `install.ps1` อยู่แล้ว (มาจาก ZIP) จะใช้ไฟล์ในเครื่องแทนการดาวน์โหลด
 - `installer/install.ps1` ทำงานทั้งหมด รันซ้ำได้: ครั้งแรกคือติดตั้ง ครั้งต่อไปคืออัปเดต
+- `installer/ea-control.ps1 -Action start|stop|status` ตรรกะของปุ่ม Start/Stop (สั่งจากบรรทัดคำสั่งได้ และทดสอบได้):
+  - **start:** เปิดใช้ task "EA Worker" และ "EA Dashboard" แล้วสั่งเริ่มทันที
+  - **stop:** ปิดใช้ task ทั้งสอง (จึงไม่เปิดเองหลังรีบูต) แล้วหยุดโปรเซส run-loop ทั้งต้นไม้ ด้วย PID ที่ run-loop บันทึกไว้ใน `data\run\<mode>.pid` และใช้ `taskkill /T /F`
+  - **status:** แสดง MT5, worker และ dashboard ว่าทำงานหรือไม่ พร้อมผลรอบ AI ล่าสุด (อ่านจาก journal ผ่าน `ea-cli`)
+  - **MT5 ไม่ถูกปิด** เพราะไม้ที่เปิดอยู่มี SL ที่โบรกเกอร์
+- `installer/ea-panel.ps1` หน้าต่าง WinForms "EA Control" มีไฟสถานะ MT5/Worker/Dashboard (รีเฟรชทุก 5 วิ) และปุ่ม ▶ Start, ■ Stop, เปิดแดชบอร์ด, ตรวจระบบ ซึ่งเรียก `ea-control.ps1`
+  - ปุ่ม Stop ถามยืนยัน ถ้ามีไม้เปิดอยู่ ให้เตือนว่าการจัดการไม้ก่อนข่าวจะหยุดด้วย และแนะนำ Kill switch ถ้าแค่อยากหยุดเปิดไม้ใหม่
 - `installer/run-loop.ps1 -Mode worker|dashboard` ใช้รันโปรแกรมให้ทำงานตลอด ถ้าโปรแกรมจบหรือพัง จะรอ 60 วิแล้วเริ่มใหม่ (เช่น MT5 ยังไม่เปิดตอนเพิ่งล็อกอิน) และบันทึกลง `data\logs\<mode>-YYYYMMDD.log`
 
 **ขั้นตอนของ install.ps1** (พิมพ์สถานะทีละขั้นเป็นภาษาไทยแบบ ✓ / ⚠ / ✗)
@@ -39,7 +46,7 @@
    - ถ้ายังไม่มี ถามแบบ `Read-Host -AsSecureString` (กด Enter เพื่อข้าม)
    - บันทึกด้วย `[Environment]::SetEnvironmentVariable(..., 'User')` ไม่ใช้ setx และไม่พิมพ์ค่าออกมา
 7. **ไอคอนบน Desktop:**
-   - **EA Worker:** เปิดหน้าต่าง log ของ worker
+   - **EA Control:** หน้าต่างปุ่ม Start/Stop (ผู้ใช้ขอเพิ่ม)
    - **EA Dashboard:** เปิดเบราว์เซอร์ที่ 127.0.0.1:8501
    - **EA ตรวจระบบ:** รัน `status`, `calendar`, `ai-check` แล้วรอให้กดปุ่ม
 8. **เปิดเองตอนล็อกอิน (Task Scheduler ของผู้ใช้ปัจจุบัน ไม่ต้องใช้สิทธิ์ admin):**
@@ -63,6 +70,10 @@
 - ทดสอบตัวติดตั้งจริงบน GitHub Actions `windows-latest` ด้วย `-NonInteractive` (ข้าม key และไม่มี MT5) เพื่อยืนยันขั้น Python, ZIP, venv, pip, config, ไอคอน, task และการติดตั้งซ้ำโดยไม่ทับ config
 - ถ้า push ไฟล์ workflow ไม่ได้เพราะสิทธิ์ ให้บอกผู้ใช้
 - ส่วนที่เกี่ยวกับ MT5 และ MetaEditor ต้องลองบน VPS ของผู้ใช้
+
+## คำขอเพิ่มจากผู้ใช้
+- ปุ่ม Start/Stop: ใช้หน้าต่าง "EA Control" + `ea-control.ps1`
+- Stop ปิดการเปิดเองตอนล็อกอินด้วย (การตัดสินใจของผู้เขียน เพื่อให้หยุดแล้วหยุดจริงแม้รีบูต)
 
 ## การตัดสินใจของผู้เขียน
 - ใช้ ZIP แทน Git
