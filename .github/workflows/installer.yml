@@ -1,0 +1,21 @@
+name: windows-installer
+on:
+  push:
+    paths:
+      - 'installer/**'
+      - 'EA-Setup.cmd'
+      - 'pyproject.toml'
+      - 'src/**'
+      - 'tests/**'
+      - '.github/workflows/installer.yml'
+  workflow_dispatch:
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer end-to-end (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\installer\tests\ci-installer.ps1
